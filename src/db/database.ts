@@ -56,7 +56,7 @@ export async function closeDb(): Promise<void> {
   }
 }
 
-export const SCHEMA_VERSION = 49;
+export const SCHEMA_VERSION = 50;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -1277,6 +1277,11 @@ async function initializeDb(): Promise<SQLite.SQLiteDatabase> {
        SET anchor_date = due_date
        WHERE anchor_date IS NULL OR anchor_date = '';`,
     );
+  }
+
+  if (currentVer < 50) {
+    // Custom reminder time for events/flights/hotels (like task reminders).
+    await alterIgnoringDuplicate('ALTER TABLE flights ADD COLUMN reminder_at TEXT;');
   }
 
   if (currentVer === 0) {

@@ -8,6 +8,7 @@ import { useSettingsStore } from '../store/settingsStore';
 import { exerciseKcal, getBodyWeightAt } from '../utils/calories';
 import { ZoomableImage } from '../components/ZoomableImage';
 import { colors } from '../utils/theme';
+import { scheduleRestTimer, cancelRestTimer } from '../utils/notifications';
 import { useRoute } from '@react-navigation/native';
 
 const WEIGHT_LABELS: Record<number, string> = { 0: 'Без веса', 10: 'Гантели', 100: 'Штанга' };
@@ -49,8 +50,11 @@ export function ExerciseDetailScreen() {
       setTimerLeft(left);
       if (left <= 0) {
         setTimerEnd(null);
+        void cancelRestTimer(); // foreground handled it; avoid a duplicate notification sound
+        // Foreground feedback; the scheduled notification covers backgrounded/left-screen.
         Vibration.vibrate([0, 400, 200, 400]);
         try { beep.seekTo(0); beep.play(); } catch {}
+        Alert.alert('⏱ Отдых окончен', 'Пора к следующему подходу');
       }
     };
     tick();
@@ -61,6 +65,12 @@ export function ExerciseDetailScreen() {
   const startTimer = (min: number) => {
     setShowTimerPrompt(false);
     setTimerEnd(Date.now() + min * 60000);
+    void scheduleRestTimer(min * 60);
+  };
+
+  const stopTimer = () => {
+    setTimerEnd(null);
+    void cancelRestTimer();
   };
 
   // Edit state
@@ -324,7 +334,7 @@ export function ExerciseDetailScreen() {
             <Text style={[styles.timerText, { color: c.primary }]}>
               ⏱ Отдых: {Math.floor(timerLeft / 60)}:{String(timerLeft % 60).padStart(2, '0')}
             </Text>
-            <TouchableOpacity onPress={() => setTimerEnd(null)} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+            <TouchableOpacity onPress={stopTimer} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
               <Text style={{ color: c.textSecondary, fontSize: 16 }}>✕</Text>
             </TouchableOpacity>
           </View>

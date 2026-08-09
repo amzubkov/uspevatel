@@ -53,21 +53,19 @@ interface OllamaChatOpts {
   images?: string[];       // base64; forces vision usage on caller's model choice
   format?: object;         // JSON schema hint (not all models honor it)
   timeoutMs?: number;      // abort if no response within this window (default 120s)
+  retries?: number;        // extra attempts if the reply isn't valid JSON (default 0)
 }
 
-// Sends one chat request and returns the parsed JSON object from the reply.
-export async function ollamaChatJson(opts: OllamaChatOpts): Promise<any> {
-  const key = await getOllamaKey();
-  if (!key) throw new Error('Ollama API ключ не задан (Настройки → AI-планировщик)');
-  const model = opts.model || (await getOllamaModel());
-
-  const messages: any[] = [];
-  if (opts.system) messages.push({ role: 'system', content: opts.system });
-  messages.push({ role: 'user', content: opts.user, ...(opts.images ? { images: opts.images } : {}) });
-
+// One HTTP round-trip; returns the model's reply content string.
+async function ollamaChatRaw(
+  key: string,
+  model: string,
+  messages: any[],
+  format: object | undefined,
+  timeoutMs: number,
+): Promise<string> {
   // Abort if the model stalls, so callers fail with a clear error instead of spinning forever.
   const controller = new AbortController();
-  const timeoutMs = opts.timeoutMs ?? 120000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res: Response;
   let responseText: string;
@@ -75,7 +73,7 @@ export async function ollamaChatJson(opts: OllamaChatOpts): Promise<any> {
     res = await fetch(OLLAMA_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify({ model, stream: false, ...(opts.format ? { format: opts.format } : {}), messages }),
+      body: JSON.stringify({ model, stream: false, ...(format ? { format } : {}), messages }),
       signal: controller.signal,
     });
     // Keep the abort timer alive while the body is downloading too. fetch()
@@ -94,5 +92,31 @@ export async function ollamaChatJson(opts: OllamaChatOpts): Promise<any> {
   } catch {
     throw new Error(`Ollama API вернул некорректный ответ: ${responseText.slice(0, 120)}`);
   }
-  return extractJson(String(data?.message?.content || ''));
+  return String(data?.message?.content || '');
+}
+
+// Sends one chat request and returns the parsed JSON object from the reply.
+// On a non-JSON reply (models sometimes emit prose/markdown, esp. vision on
+// dense images), retries up to opts.retries times with a firmer JSON nudge.
+export async function ollamaChatJson(opts: OllamaChatOpts): Promise<any> {
+  const key = await getOllamaKey();
+  if (!key) throw new Error('Ollama API ключ не задан (Настройки → AI-планировщик)');
+  const model = opts.model || (await getOllamaModel());
+  const timeoutMs = opts.timeoutMs ?? 120000;
+  const attempts = Math.max(1, 1 + (opts.retries ?? 0));
+
+  let lastErr: any;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const messages: any[] = [];
+    if (opts.system) messages.push({ role: 'system', content: opts.system });
+    const nudge = attempt > 0 ? '\n\nВЕРНИ ТОЛЬКО валидный JSON, без пояснений и markdown. Начни ответ с {' : '';
+    messages.push({ role: 'user', content: opts.user + nudge, ...(opts.images ? { images: opts.images } : {}) });
+    const content = await ollamaChatRaw(key, model, messages, opts.format, timeoutMs);
+    try {
+      return extractJson(content);
+    } catch (e) {
+      lastErr = e; // non-JSON reply — retry if attempts remain
+    }
+  }
+  throw lastErr;
 }

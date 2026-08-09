@@ -10,6 +10,7 @@ export interface ParsedFood {
   proteinPer100: number;
   fatPer100: number;
   carbsPer100: number;
+  isLabel?: boolean;     // photo was a nutrition label -> macros read verbatim
 }
 
 const FOOD_SCHEMA = {
@@ -21,18 +22,30 @@ const FOOD_SCHEMA = {
     proteinPer100: { type: 'number' },
     fatPer100: { type: 'number' },
     carbsPer100: { type: 'number' },
+    isLabel: { type: 'boolean' },
   },
   required: ['name', 'amountGrams', 'kcalPer100', 'proteinPer100', 'fatPer100', 'carbsPer100'],
 };
 
 const FOOD_PROMPT = `Ты нутрициолог, распознаёшь еду по фото.
-Определи блюдо/продукт и оцени:
-- name: название по-русски, кратко (например "Гречка с курицей", "Творог 5%").
-- amountGrams: примерный вес порции на фото в граммах (оцени по тарелке/упаковке).
-- kcalPer100, proteinPer100, fatPer100, carbsPer100: пищевая ценность на 100 г (ккал и граммы БЖУ).
-Если на фото несколько блюд — оцени всё вместе как одну порцию, name перечисли через запятую, а КБЖУ усредни на 100 г общего веса.
+
+СНАЧАЛА определи, что на фото:
+1) Таблица пищевой ценности / состав на упаковке (числа "на 100 г": ккал/кДж, белки, жиры, углеводы) — тогда isLabel=true.
+2) Само блюдо/продукт — тогда isLabel=false.
+
+Если isLabel=true (этикетка):
+- kcalPer100, proteinPer100, fatPer100, carbsPer100 — СЧИТАЙ СТРОГО С ФОТО, цифры из таблицы "на 100 г". НЕ придумывай и НЕ округляй по памяти. Если ценность указана на порцию, а не на 100 г — пересчитай на 100 г.
+- name: название продукта с упаковки по-русски (если видно), иначе кратко по составу.
+- amountGrams: вес порции/упаковки, если указан; иначе 100.
+
+Если isLabel=false (блюдо):
+- name: название по-русски кратко ("Гречка с курицей", "Творог 5%").
+- amountGrams: примерный вес порции на фото (по тарелке/упаковке).
+- kcalPer100..carbsPer100: пищевая ценность на 100 г (оценка).
+- Несколько блюд — оцени вместе как одну порцию, name через запятую, КБЖУ усредни на 100 г.
+
 Числа реалистичные, запятую считай десятичной точкой.
-Ответ — только JSON: {"name":"...","amountGrams":250,"kcalPer100":130,"proteinPer100":8,"fatPer100":4,"carbsPer100":15}`;
+Ответ — только JSON: {"name":"...","amountGrams":250,"kcalPer100":130,"proteinPer100":8,"fatPer100":4,"carbsPer100":15,"isLabel":false}`;
 
 const num = (v: any, max = 100_000): number => {
   const n = typeof v === 'number' ? v : Number(String(v ?? '').replace(',', '.'));
@@ -47,6 +60,7 @@ function normalizeFood(parsed: ParsedFood, fallbackName = ''): ParsedFood {
     proteinPer100: num(parsed?.proteinPer100, 500),
     fatPer100: num(parsed?.fatPer100, 500),
     carbsPer100: num(parsed?.carbsPer100, 500),
+    ...(parsed?.isLabel ? { isLabel: true } : {}),
   };
   if (food.amountGrams <= 0) food.amountGrams = 100;
   return food;
@@ -81,9 +95,14 @@ export async function parseFoodPhoto(base64Image: string): Promise<ParsedFood> {
     user: FOOD_PROMPT,
     images: [base64Image],
     format: FOOD_SCHEMA,
+    retries: 2,
   });
   const visionFood = normalizeFood(parsed);
   if (!visionFood.name) throw new Error('На фото не удалось распознать еду');
+
+  // Nutrition label: the exact macros are printed on the photo. Averaging them
+  // with text-model guesses (which never saw the photo) corrupts real numbers.
+  if (visionFood.isLabel) return visionFood;
 
   const textEstimates = await Promise.allSettled([
     lookupWithModel('glm-5.2', visionFood.name),
@@ -114,11 +133,19 @@ const LOOKUP_PROMPT = `Ты нутрициолог. По названию блю
 export async function lookupFoodByName(name: string): Promise<ParsedFood> {
   const query = name.trim();
   if (!query) throw new Error('Введите название блюда');
-  const parsed: ParsedFood = await ollamaChatJson({
-    user: `${LOOKUP_PROMPT}\n\nБлюдо: ${query}`,
-    format: FOOD_SCHEMA,
-  });
-  const food = normalizeFood(parsed, query);
+  // Pin to reliable text models. The user's configured model may be a vision
+  // one (gemma4), which returns prose instead of JSON for a plain text prompt.
+  let food: ParsedFood | null = null;
+  let lastErr: any;
+  for (const model of ['glm-5.2', 'qwen3.5']) {
+    try {
+      food = await lookupWithModel(model, query);
+      break;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (!food) throw new Error(`Не удалось распознать КБЖУ: ${String(lastErr?.message || lastErr || '')}`);
   if (food.kcalPer100 === 0 && food.proteinPer100 === 0 && food.fatPer100 === 0 && food.carbsPer100 === 0) {
     throw new Error('Не удалось найти данные по этому названию');
   }

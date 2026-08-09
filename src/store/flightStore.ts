@@ -3,7 +3,7 @@ import { Alert } from 'react-native';
 import * as Crypto from 'expo-crypto';
 import { File, Directory } from 'expo-file-system';
 import { getDb, getImageBaseDir } from '../db/database';
-import { scheduleFlightReminder, cancelFlightReminder } from '../utils/notifications';
+import { scheduleFlightReminder, scheduleEventReminder, cancelFlightReminder } from '../utils/notifications';
 import { isValidDateStr, isValidTimeStr } from '../utils/date';
 import {
   deleteEntityAttachmentsInTransaction,
@@ -20,9 +20,14 @@ export function shouldScheduleFlight(flight: Pick<Flight, 'kind' | 'status'>): b
 }
 
 export async function reconcileFlightReminder(
-  flight: Pick<Flight, 'id' | 'kind' | 'status' | 'title' | 'flightNumber' | 'departDate' | 'departTime'>,
+  flight: Pick<Flight, 'id' | 'kind' | 'status' | 'title' | 'flightNumber' | 'departDate' | 'departTime' | 'reminderAt'>,
 ): Promise<void> {
   await cancelFlightReminder(flight.id);
+  // Explicit custom reminder (events/hotels, or a flight the user set a time on) wins.
+  if (flight.reminderAt) {
+    await scheduleEventReminder(flight.id, flight.title, flight.reminderAt);
+    return;
+  }
   if (!shouldScheduleFlight(flight)) return;
   const label = flight.flightNumber ? `${flight.title} (${flight.flightNumber})` : flight.title;
   await scheduleFlightReminder(flight.id, label, flight.departDate, flight.departTime);
@@ -51,6 +56,7 @@ export interface Flight {
   notes: string;
   price?: number;
   currency: string; // EUR, RUB
+  reminderAt?: string; // ISO datetime of a custom reminder (events)
   imageData?: string;
   travelerIds: string[]; // empty = "Я"
   createdAt: string;
@@ -106,6 +112,7 @@ export const useFlightStore = create<FlightState>()((set, get) => ({
       notes: r.notes,
       price: r.price || undefined,
       currency: r.currency || 'EUR',
+      reminderAt: r.reminder_at || undefined,
       imageData: resolveImageUri(r.image_data),
       travelerIds: ftMap.get(r.id) || [],
       createdAt: r.created_at,
@@ -119,9 +126,9 @@ export const useFlightStore = create<FlightState>()((set, get) => ({
     const db = await getDb();
     await db.withExclusiveTransactionAsync(async (tx) => {
       await tx.runAsync(
-        'INSERT INTO flights (id, kind, title, city, address, flight_number, status, depart_date, depart_time, arrive_date, arrive_time, notes, price, currency, image_data, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+        'INSERT INTO flights (id, kind, title, city, address, flight_number, status, depart_date, depart_time, arrive_date, arrive_time, notes, price, currency, reminder_at, image_data, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [flight.id, flight.kind, flight.title, flight.city || null, flight.address || null, flight.flightNumber || null, flight.status, flight.departDate, flight.departTime || null,
-         flight.arriveDate || null, flight.arriveTime || null, flight.notes, flight.price || null, flight.currency, flight.imageData || null, flight.createdAt],
+         flight.arriveDate || null, flight.arriveTime || null, flight.notes, flight.price || null, flight.currency, flight.reminderAt || null, flight.imageData || null, flight.createdAt],
       );
       for (const tid of flight.travelerIds) {
         await tx.runAsync('INSERT OR IGNORE INTO flight_travelers (flight_id, traveler_id) VALUES (?,?)', [flight.id, tid]);
@@ -141,7 +148,7 @@ export const useFlightStore = create<FlightState>()((set, get) => ({
     const vals: any[] = [];
     const map: Record<string, string> = {
       kind: 'kind', title: 'title', city: 'city', address: 'address', flightNumber: 'flight_number', status: 'status', departDate: 'depart_date', departTime: 'depart_time',
-      arriveDate: 'arrive_date', arriveTime: 'arrive_time', notes: 'notes', price: 'price', currency: 'currency',
+      arriveDate: 'arrive_date', arriveTime: 'arrive_time', notes: 'notes', price: 'price', currency: 'currency', reminderAt: 'reminder_at',
     };
     for (const [k, col] of Object.entries(map)) {
       if (k in fields) { sets.push(`${col} = ?`); vals.push((fields as any)[k] ?? null); }
@@ -158,7 +165,7 @@ export const useFlightStore = create<FlightState>()((set, get) => ({
       }
     });
     set((s) => ({ flights: s.flights.map((flight) => flight.id === id ? updated : flight) }));
-    if ('departDate' in fields || 'departTime' in fields || 'title' in fields || 'flightNumber' in fields || 'kind' in fields || 'status' in fields) {
+    if ('departDate' in fields || 'departTime' in fields || 'title' in fields || 'flightNumber' in fields || 'kind' in fields || 'status' in fields || 'reminderAt' in fields) {
       await reconcileFlightReminder(updated).catch(() => {});
     }
   },

@@ -94,7 +94,7 @@ date — дата взятия/выдачи анализа с бланка в ф
 Ответ — только JSON: {"date":"YYYY-MM-DD","results":[{"name":"...","value":1.2,"unit":"...","refMin":0,"refMax":5}]}`;
 
 export async function parseLabPhoto(base64Image: string): Promise<ParsedLab> {
-  const raw: any = await ollamaChatJson({ model: VISION_MODEL, user: LAB_PROMPT, images: [base64Image], format: LAB_SCHEMA });
+  const raw: any = await ollamaChatJson({ model: VISION_MODEL, user: LAB_PROMPT, images: [base64Image], format: LAB_SCHEMA, retries: 2 });
   const results: ParsedLabResult[] = (Array.isArray(raw?.results) ? raw.results : []).flatMap((item: any) => {
     const name = typeof item?.name === 'string' ? item.name.trim().slice(0, 300) : '';
     const value = item?.value == null ? NaN : Number(String(item.value).replace(',', '.'));

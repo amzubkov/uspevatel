@@ -132,6 +132,12 @@ export const useTaskStore = create<TaskState>()((set, get) => ({
        task.priority, task.isRecurring ? 1 : 0, task.recurDays ? JSON.stringify(task.recurDays) : null, now, now, task.goalType || null]
     );
     set((s) => ({ tasks: [...s.tasks, task] }));
+    if (task.reminderAt && !task.completed) {
+      const reminder = new Date(task.reminderAt);
+      if (Number.isFinite(reminder.getTime()) && reminder.getTime() > Date.now()) {
+        scheduleTaskReminder(task.id, task.action, reminder).catch(() => {});
+      }
+    }
   },
 
   updateTask: async (id, updates) => {

@@ -80,6 +80,7 @@ interface ExerciseState {
   addPlanItem: (date: string, exerciseId: number, target?: PlanTarget) => Promise<boolean>;
   removePlanItem: (id: number) => Promise<void>;
   movePlanItem: (id: number, dir: -1 | 1) => Promise<void>;
+  reschedulePlanItem: (id: number, toDate: string) => Promise<void>;
   copyPlanFromDate: (srcDate: string, destDate: string) => Promise<number>;
   addProgram: (name: string) => Promise<number>;
   removeProgram: (id: number) => Promise<void>;
@@ -365,6 +366,21 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
     await db.runAsync('DELETE FROM workout_plan WHERE id = ?', [id]);
   },
 
+  reschedulePlanItem: async (id, toDate) => {
+    const item = get().plan.find((p) => p.id === id);
+    if (!item || item.date === toDate) return;
+    const db = await getDb();
+    // Target date already has this exercise -> drop the moved one (UNIQUE date,exercise).
+    if (get().plan.some((p) => p.date === toDate && p.exerciseId === item.exerciseId)) {
+      set((s) => ({ plan: s.plan.filter((p) => p.id !== id) }));
+      await db.runAsync('DELETE FROM workout_plan WHERE id = ?', [id]);
+      return;
+    }
+    const orderNum = get().plan.filter((p) => p.date === toDate).length;
+    set((s) => ({ plan: s.plan.map((p) => (p.id === id ? { ...p, date: toDate, orderNum } : p)) }));
+    await db.runAsync('UPDATE workout_plan SET date = ?, order_num = ? WHERE id = ?', [toDate, orderNum, id]);
+  },
+
   movePlanItem: async (id, dir) => {
     const item = get().plan.find((p) => p.id === id);
     if (!item) return;
@@ -380,9 +396,12 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
       plan: s.plan.map((p) => (orderById.has(p.id) ? { ...p, orderNum: orderById.get(p.id)! } : p)),
     }));
     const db = await getDb();
-    for (const [pid, orderNum] of orderById) {
-      await db.runAsync('UPDATE workout_plan SET order_num = ? WHERE id = ?', [orderNum, pid]);
-    }
+    // One transaction: a partial reindex would leave state and DB out of sync.
+    await db.withExclusiveTransactionAsync(async (tx) => {
+      for (const [pid, orderNum] of orderById) {
+        await tx.runAsync('UPDATE workout_plan SET order_num = ? WHERE id = ?', [orderNum, pid]);
+      }
+    });
   },
 
   addProgram: async (name) => {

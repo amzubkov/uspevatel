@@ -5,6 +5,7 @@ import { useTravelerStore, ME_TRAVELER } from '../../store/travelerStore';
 import { DatePickerField } from '../../components/DatePickerField';
 import { TimePickerField } from '../../components/TimePickerField';
 import { useSettingsStore } from '../../store/settingsStore';
+import { toDateStr } from '../../utils/date';
 import { colors } from '../../utils/theme';
 import { s, STATUS_LABELS, STATUS_COLORS, STATUSES, KIND_EMOJI, KIND_LABEL, KINDS } from './shared';
 
@@ -35,6 +36,25 @@ export function FlightForm({ editing, travelerId, onDone, onCancel }: {
   const [price, setPrice] = useState(editing && editing.price ? String(editing.price) : '');
   const [currency, setCurrency] = useState(editing ? editing.currency || 'EUR' : 'EUR');
   const [formTravelerIds, setFormTravelerIds] = useState<string[]>(editing ? [...editing.travelerIds] : []);
+  const initReminder = editing?.reminderAt ? new Date(editing.reminderAt) : null;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const [reminderDate, setReminderDate] = useState(
+    initReminder && !isNaN(initReminder.getTime()) ? toDateStr(initReminder) : '',
+  );
+  const [reminderTime, setReminderTime] = useState(
+    initReminder && !isNaN(initReminder.getTime()) ? `${pad2(initReminder.getHours())}:${pad2(initReminder.getMinutes())}` : '',
+  );
+
+  // Set the reminder to `minutesBefore` before the event start (or clear it).
+  const setReminderOffset = (minutesBefore: number) => {
+    if (!departDate.trim()) { Alert.alert('Сначала дата', 'Укажите дату события'); return; }
+    const base = new Date(`${departDate}T${departTime.trim() || '09:00'}`);
+    if (isNaN(base.getTime())) return;
+    const r = new Date(base.getTime() - minutesBefore * 60000);
+    setReminderDate(toDateStr(r));
+    setReminderTime(`${pad2(r.getHours())}:${pad2(r.getMinutes())}`);
+  };
+  const clearReminder = () => { setReminderDate(''); setReminderTime(''); };
 
   const handleSave = async () => {
     if (!title.trim() || !departDate.trim()) {
@@ -43,13 +63,18 @@ export function FlightForm({ editing, travelerId, onDone, onCancel }: {
     }
     const effectiveTravelerIds = editingId ? formTravelerIds : (travelerId === ME_TRAVELER.id || travelerId === '__all__') ? [] : [travelerId];
     const priceNum = parseFloat(price.replace(',', '.')) || undefined;
+    let reminderAt: string | undefined;
+    if (kind === 'event' && reminderDate && reminderTime) {
+      const d = new Date(`${reminderDate}T${reminderTime}`);
+      if (!isNaN(d.getTime())) reminderAt = d.toISOString();
+    }
     if (editingId) {
       await updateFlight(editingId, {
         kind, title: title.trim(), city: city.trim() || undefined, address: address.trim() || undefined, flightNumber: flightNumber.trim() || undefined, status, departDate: departDate.trim(),
         departTime: departTime.trim() || undefined,
         arriveDate: arriveDate.trim() || undefined,
         arriveTime: arriveTime.trim() || undefined,
-        notes: notes.trim(), price: priceNum, currency,
+        notes: notes.trim(), price: priceNum, currency, reminderAt,
         travelerIds: formTravelerIds,
       });
     } else {
@@ -58,7 +83,7 @@ export function FlightForm({ editing, travelerId, onDone, onCancel }: {
         departTime: departTime.trim() || undefined,
         arriveDate: arriveDate.trim() || undefined,
         arriveTime: arriveTime.trim() || undefined,
-        notes: notes.trim(), price: priceNum, currency,
+        notes: notes.trim(), price: priceNum, currency, reminderAt,
         travelerIds: effectiveTravelerIds,
       });
     }
@@ -162,6 +187,34 @@ export function FlightForm({ editing, travelerId, onDone, onCancel }: {
       <TimePickerField value={arriveTime} onChange={setArriveTime}
         label={kind === 'flight' ? 'Время прилёта' : kind === 'event' ? 'Время окончания' : 'Время выезда'}
         textColor={c.text} borderColor={c.border} secondaryColor={c.textSecondary} backgroundColor={c.card} />
+
+      {kind === 'event' && (
+        <>
+          <Text style={[s.formLabel, { color: c.textSecondary }]}>Напоминание</Text>
+          <View style={s.statusRow}>
+            {[{ m: 0, l: 'В момент' }, { m: 60, l: 'За час' }, { m: 180, l: 'За 3 ч' }, { m: 1440, l: 'За день' }].map((p) => (
+              <TouchableOpacity key={p.m}
+                style={[s.statusChip, { backgroundColor: c.card, borderColor: c.border }]}
+                onPress={() => setReminderOffset(p.m)}>
+                <Text style={{ color: c.text, fontSize: 12, fontWeight: '600' }}>{p.l}</Text>
+              </TouchableOpacity>
+            ))}
+            {(reminderDate || reminderTime) ? (
+              <TouchableOpacity
+                style={[s.statusChip, { backgroundColor: c.card, borderColor: c.danger }]}
+                onPress={clearReminder}>
+                <Text style={{ color: c.danger, fontSize: 12, fontWeight: '600' }}>Убрать</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+          <DatePickerField value={reminderDate} onChange={setReminderDate}
+            label="Дата напоминания" placeholder="Не задано"
+            textColor={c.text} borderColor={c.border} secondaryColor={c.textSecondary} backgroundColor={c.card} />
+          <TimePickerField value={reminderTime} onChange={setReminderTime}
+            label="Время напоминания"
+            textColor={c.text} borderColor={c.border} secondaryColor={c.textSecondary} backgroundColor={c.card} />
+        </>
+      )}
 
       <Text style={[s.formLabel, { color: c.textSecondary }]}>Заметки</Text>
       <TextInput style={[s.input, { color: c.text, backgroundColor: c.card, borderColor: c.border, height: 60 }]}

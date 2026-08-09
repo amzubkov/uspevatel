@@ -17,6 +17,29 @@ export async function requestPermissions(): Promise<boolean> {
   return status === 'granted';
 }
 
+// Rest timer between sets. Fires with sound+banner even if the screen is left or
+// the app is backgrounded (an in-screen setInterval would be paused/lost there).
+export async function scheduleRestTimer(seconds: number): Promise<void> {
+  await cancelRestTimer();
+  if (!(seconds > 0)) return;
+  const granted = await requestPermissions();
+  if (!granted) return;
+  await Notifications.scheduleNotificationAsync({
+    identifier: 'rest-timer',
+    content: { title: '⏱ Отдых окончен', body: 'Пора к следующему подходу', sound: true },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds: Math.round(seconds),
+    },
+  });
+}
+
+export async function cancelRestTimer(): Promise<void> {
+  try {
+    await Notifications.cancelScheduledNotificationAsync('rest-timer');
+  } catch {}
+}
+
 export async function scheduleDailyReminder(hour: number, minute: number) {
   await Notifications.cancelScheduledNotificationAsync('daily-routine');
   await Notifications.scheduleNotificationAsync({
@@ -111,6 +134,34 @@ export async function cancelFlightReminder(flightId: string) {
   try {
     await Notifications.cancelScheduledNotificationAsync(`flight-${flightId}`);
   } catch {}
+}
+
+// Custom-time reminder for an event (kind='event') — fires at the chosen moment,
+// unlike the automatic 3h-before flight reminder. Shares the flight-<id> identifier.
+export async function scheduleEventReminder(
+  flightId: string,
+  title: string,
+  reminderAt: string,
+): Promise<string | null> {
+  const date = new Date(reminderAt);
+  if (isNaN(date.getTime()) || date.getTime() <= Date.now()) return null;
+
+  const granted = await requestPermissions();
+  if (!granted) return null;
+
+  const id = await Notifications.scheduleNotificationAsync({
+    identifier: `flight-${flightId}`,
+    content: {
+      title: '📅 Напоминание',
+      body: title,
+      sound: true,
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.DATE,
+      date,
+    },
+  });
+  return id;
 }
 
 // Payment reminders: fire at 10:00 three days and one day before the due date.

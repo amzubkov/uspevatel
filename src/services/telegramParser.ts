@@ -378,7 +378,7 @@ export function parseMessagesDetailed(text: string, msgDate: number, photoFileId
     const results: ParsedItem[] = [];
     const errors: string[] = [];
     for (const { line, index } of txLines) {
-      const item = parseMessage(line, msgDate);
+      const item = parseMessage(line, msgDate, photoFileId, docFileId, docFileName, docMimeType);
       if (item) results.push(item);
       else errors.push(`Строка ${index + 1}: некорректная /tx команда`);
     }

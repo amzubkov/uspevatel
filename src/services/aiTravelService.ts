@@ -62,7 +62,7 @@ const PROMPT = `Ты распознаёшь фото проездных доку
 Без маркдауна. Если это не проездной документ — верни {"items":[]}.`;
 
 export async function parseTravelPhoto(base64Image: string): Promise<ParsedTravelItem[]> {
-  const parsed = await ollamaChatJson({ model: VISION_MODEL, user: PROMPT, images: [base64Image], format: SCHEMA });
+  const parsed = await ollamaChatJson({ model: VISION_MODEL, user: PROMPT, images: [base64Image], format: SCHEMA, retries: 2 });
   const rawItems = Array.isArray(parsed?.items) ? parsed.items : [];
   const items: ParsedTravelItem[] = rawItems.flatMap((raw: any) => {
     const kind = raw?.kind;

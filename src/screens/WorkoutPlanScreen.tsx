@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { View, Text, TextInput, TouchableOpacity, FlatList, Image, StyleSheet, Alert, Modal, ScrollView } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { toDateStr, shiftDateStr, WEEKDAYS_SUN } from '../utils/date';
+import { toDateStr, shiftDateStr, calendarDayDiff, WEEKDAYS_SUN } from '../utils/date';
 import { useExerciseStore, Exercise, loadDayExercises } from '../store/exerciseStore';
 import { requestAiPlan, AiPlan } from '../services/aiPlannerService';
 import { getSetting, setSetting, getOllamaModel, DEFAULT_MODEL, SUGGESTED_MODELS } from '../services/ollamaClient';
@@ -24,7 +24,7 @@ function fmtDate(dateStr: string): string {
 }
 
 const splitTags = (raw?: string | null): string[] =>
-  (raw || '').split(',').map((t) => t.trim()).filter(Boolean);
+  (raw || '').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
 
 export function WorkoutPlanScreen() {
   const theme = useSettingsStore((s) => s.theme);
@@ -38,6 +38,7 @@ export function WorkoutPlanScreen() {
   const addPlanItem = useExerciseStore((s) => s.addPlanItem);
   const removePlanItem = useExerciseStore((s) => s.removePlanItem);
   const movePlanItem = useExerciseStore((s) => s.movePlanItem);
+  const reschedulePlanItem = useExerciseStore((s) => s.reschedulePlanItem);
   const copyPlanFromDate = useExerciseStore((s) => s.copyPlanFromDate);
   const addProgram = useExerciseStore((s) => s.addProgram);
   const removeProgram = useExerciseStore((s) => s.removeProgram);
@@ -215,6 +216,16 @@ export function WorkoutPlanScreen() {
     return days.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 30);
   }, [plan, logs, exercises, date]);
 
+  // Most recent date each exercise was ever logged (for the picker hint).
+  const lastEverByEx = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const l of logs) {
+      const cur = m.get(l.exerciseId);
+      if (!cur || l.date > cur) m.set(l.exerciseId, l.date);
+    }
+    return m;
+  }, [logs]);
+
   const allTags = useMemo(() => {
     const tags = new Set<string>();
     for (const ex of exercises) for (const t of splitTags(ex.tag)) tags.add(t);
@@ -247,19 +258,12 @@ export function WorkoutPlanScreen() {
     if (added === 0) Alert.alert('Нечего копировать', 'Все упражнения уже в плане');
   };
 
+  // Android's native Alert caps at 3 buttons, so a 4-action menu (replace / move /
+  // remove / cancel) silently dropped "Убрать". Use a custom action sheet instead.
+  const [actionItem, setActionItem] = useState<{ id: number; sets?: number; reps?: number; ex: Exercise } | null>(null);
+
   const handleRemove = (item: { id: number; sets?: number; reps?: number }, ex: Exercise) => {
-    Alert.alert(ex.name, undefined, [
-      { text: 'Отмена', style: 'cancel' },
-      {
-        text: 'Заменить',
-        onPress: () => {
-          setReplaceItem({ planId: item.id, name: ex.name, sets: item.sets, reps: item.reps });
-          setPickerTag(splitTags(ex.tag)[0] || null);
-          setShowPicker(true);
-        },
-      },
-      { text: 'Убрать', style: 'destructive', onPress: () => removePlanItem(item.id) },
-    ]);
+    setActionItem({ id: item.id, sets: item.sets, reps: item.reps, ex });
   };
 
   const handleReplacePick = async (newExerciseId: number) => {
@@ -297,12 +301,12 @@ export function WorkoutPlanScreen() {
           <Text style={[styles.exName, { color: c.text }]} numberOfLines={1}>{ex.name}</Text>
           {done ? (
             <Text style={{ color: '#22C55E', fontSize: 12, marginTop: 2 }} numberOfLines={1}>✓ {done.detail}</Text>
-          ) : target ? (
-            <Text style={{ color: '#0EA5E9', fontSize: 12, marginTop: 2 }} numberOfLines={1}>{target}</Text>
           ) : last ? (
             <Text style={{ color: c.textSecondary, fontSize: 12, marginTop: 2 }} numberOfLines={1}>
-              прошлый раз: {last.detail}
+              {calendarDayDiff(date, last.date)}д назад: {last.detail}
             </Text>
+          ) : target ? (
+            <Text style={{ color: '#0EA5E9', fontSize: 12, marginTop: 2 }} numberOfLines={1}>{target}</Text>
           ) : (
             <Text style={{ color: c.textSecondary, fontSize: 12, marginTop: 2 }}>ещё не делали</Text>
           )}
@@ -389,6 +393,43 @@ export function WorkoutPlanScreen() {
           {aiLoading ? <ActivityIndicator color="#FFF" /> : <Text numberOfLines={1} adjustsFontSizeToFit style={styles.fabText}>🤖 AI-план</Text>}
         </TouchableOpacity>
       </View>
+
+      {/* Plan item actions (custom sheet — Android Alert caps at 3 buttons) */}
+      <Modal visible={actionItem != null} transparent animationType="fade" onRequestClose={() => setActionItem(null)}>
+        <TouchableOpacity style={styles.sheetBackdrop} activeOpacity={1} onPress={() => setActionItem(null)}>
+          <View style={[styles.sheet, { backgroundColor: c.card, paddingBottom: insets.bottom + 8 }]}>
+            <Text style={[styles.sheetTitle, { color: c.text }]} numberOfLines={1}>{actionItem?.ex.name}</Text>
+            <TouchableOpacity
+              style={[styles.sheetBtn, { borderColor: c.border }]}
+              onPress={() => {
+                const it = actionItem;
+                setActionItem(null);
+                if (!it) return;
+                setReplaceItem({ planId: it.id, name: it.ex.name, sets: it.sets, reps: it.reps });
+                setPickerTag(splitTags(it.ex.tag)[0] || null);
+                setShowPicker(true);
+              }}
+            >
+              <Text style={[styles.sheetBtnText, { color: c.text }]}>🔁 Заменить</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.sheetBtn, { borderColor: c.border }]}
+              onPress={() => { if (actionItem) reschedulePlanItem(actionItem.id, shiftDate(date, 1)); setActionItem(null); }}
+            >
+              <Text style={[styles.sheetBtnText, { color: c.text }]}>➡️ Перенести на завтра</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.sheetBtn, { borderColor: c.border }]}
+              onPress={() => { if (actionItem) removePlanItem(actionItem.id); setActionItem(null); }}
+            >
+              <Text style={[styles.sheetBtnText, { color: '#FF3B30' }]}>🗑 Убрать из плана</Text>
+            </TouchableOpacity>
+            <TouchableOpacity style={styles.sheetBtn} onPress={() => setActionItem(null)}>
+              <Text style={[styles.sheetBtnText, { color: c.textSecondary }]}>Отмена</Text>
+            </TouchableOpacity>
+          </View>
+        </TouchableOpacity>
+      </Modal>
 
       {/* Copy-from-day picker with brief per-day preview */}
       <Modal visible={showCopyPicker} animationType="slide" onRequestClose={() => setShowCopyPicker(false)}>
@@ -721,7 +762,13 @@ export function WorkoutPlanScreen() {
                 )}
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.exName, { color: c.text }]} numberOfLines={1}>{item.name}</Text>
-                  {item.tag && <Text style={{ color: c.primary, fontSize: 11, fontWeight: '600' }}>{item.tag}</Text>}
+                  <Text style={{ fontSize: 11, marginTop: 2 }} numberOfLines={1}>
+                    <Text style={{ color: c.primary, fontWeight: '600' }}>⭐{item.priority ?? 5}</Text>
+                    <Text style={{ color: c.textSecondary }}>
+                      {lastEverByEx.has(item.id) ? `  ·  посл.: ${fmtDate(lastEverByEx.get(item.id)!)}` : '  ·  ещё не делали'}
+                      {item.tag ? `  ·  ${item.tag}` : ''}
+                    </Text>
+                  </Text>
                 </View>
                 <Text style={{ color: c.primary, fontSize: 24, fontWeight: '600' }}>+</Text>
               </TouchableOpacity>
@@ -770,4 +817,9 @@ const styles = StyleSheet.create({
   aiLabel: { fontSize: 13, fontWeight: '600' },
   aiInput: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, fontSize: 14 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  sheetBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'flex-end' },
+  sheet: { borderTopLeftRadius: 16, borderTopRightRadius: 16, paddingTop: 12, paddingHorizontal: 16 },
+  sheetTitle: { fontSize: 15, fontWeight: '700', textAlign: 'center', marginBottom: 8 },
+  sheetBtn: { paddingVertical: 14, borderTopWidth: StyleSheet.hairlineWidth },
+  sheetBtnText: { fontSize: 16, fontWeight: '600', textAlign: 'center' },
 });

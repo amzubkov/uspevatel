@@ -2,6 +2,7 @@ import React from 'react';
 import { View, Text, TouchableOpacity, ScrollView, StyleSheet } from 'react-native';
 import { useSettingsStore } from '../store/settingsStore';
 import { colors } from '../utils/theme';
+import { todayStr } from '../utils/date';
 import { Task } from '../types';
 
 interface Props {
@@ -18,10 +19,9 @@ export function FilterBar({ deadlineFilter, projectFilter, subjectFilter, onDead
   const theme = useSettingsStore((s) => s.theme);
   const c = colors[theme];
 
-  const today = new Date();
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const today = todayStr();
 
-  const todayCount = tasks.filter((t) => t.deadline?.startsWith(todayStr)).length;
+  const todayCount = tasks.filter((t) => t.deadline?.startsWith(today)).length;
 
   const projectCounts = new Map<string, number>();
   const subjectCounts = new Map<string, number>();
@@ -94,9 +94,8 @@ export function FilterBar({ deadlineFilter, projectFilter, subjectFilter, onDead
 export function applyFilters(tasks: Task[], deadlineFilter: 'all' | 'today', projectFilter: string | null, subjectFilter?: string | null): Task[] {
   let result = tasks;
   if (deadlineFilter === 'today') {
-    const today = new Date();
-    const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-    result = result.filter((t) => t.deadline?.startsWith(todayStr));
+    const today = todayStr();
+    result = result.filter((t) => t.deadline?.startsWith(today));
   }
   if (projectFilter) {
     result = result.filter((t) => t.project === projectFilter);
@@ -109,12 +108,11 @@ export function applyFilters(tasks: Task[], deadlineFilter: 'all' | 'today', pro
 
 /** Hide completed tasks older than today. Today's completed tasks stay visible. */
 export function hideOldCompleted(tasks: Task[]): Task[] {
-  const now = new Date();
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const today = todayStr();
   return tasks.filter((t) => {
     if (!t.completed) return true;
     // show if completedAt is today
-    if (t.completedAt?.startsWith(todayStr)) return true;
+    if (t.completedAt?.startsWith(today)) return true;
     return false;
   });
 }

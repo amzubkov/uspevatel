@@ -55,8 +55,10 @@ export function ExercisesScreen() {
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
+  // Tags are compared case-insensitively: the same tag typed as "Пресс" and
+  // "пресс" must collapse to one chip and match the same exercises.
   const splitTags = (raw?: string | null): string[] =>
-    (raw || '').split(',').map((t) => t.trim()).filter(Boolean);
+    (raw || '').split(',').map((t) => t.trim().toLowerCase()).filter(Boolean);
 
   const allTags = useMemo(() => {
     const tags = new Set<string>();

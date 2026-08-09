@@ -75,7 +75,6 @@ export function DayReviewScreen() {
       ),
     });
   }, [navigation, showHistory]);
-  const existing = getLog(date);
 
   const [sleepHours, setSleepHours] = useState('');
   const [sleepQuality, setSleepQuality] = useState<number | undefined>();
