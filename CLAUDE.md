@@ -7,12 +7,12 @@ Personal productivity app (GTD-based) with health tracking, travel planning, spo
 - **Mobile:** React Native 0.83 + Expo 55, TypeScript
 - **Desktop:** Tauri v2 (Rust) + React + Vite — STALE: stuck at schema v20, mobile is far ahead; do not assume it runs against current DBs
 - **State:** Zustand stores (mobile), React Context (desktop)
-- **DB:** SQLite (expo-sqlite), SCHEMA_VERSION=47
+- **DB:** SQLite (expo-sqlite), SCHEMA_VERSION=50
 - **Navigation:** React Navigation. Bottom tabs: In / Day / Routine / 🎙 (voice command FAB, not a screen) / Control (merged Control+Later+Maybe with segment chips, `LaterScreen.tsx`) / Check / All
-- **AI:** Ollama Cloud via `src/services/ollamaClient.ts`. Text default `glm-5.2`, vision `gemma4` (`DEFAULT_MODEL`/`VISION_MODEL`). `getOllamaModel()` auto-heals retired/paid saved models → default. `ollamaChatJson` has a 120s abort timeout. Features: workout planner, lab-test advisor, lab report photo parser, travel doc photo parser, food photo recognition (vision + glm-5.2 + qwen3.5, median per КБЖУ value), diet menu generation, voice command router (`voiceCommandService.ts`: intent JSON via gemma4 → food/task/sport/water/weight/note; unknown → inbox task), dictated-text proofread (`PolishTextButton`, gemma4)
+- **AI:** Ollama Cloud via `src/services/ollamaClient.ts`. Text default `glm-5.2`, vision `gemma4` (`DEFAULT_MODEL`/`VISION_MODEL`). `getOllamaModel()` auto-heals retired/paid saved models → default. `ollamaChatJson` has a 120s abort timeout. Features: workout planner, lab-test advisor, lab report photo parser, travel doc photo parser, food photo recognition (vision + glm-5.2 + qwen3.5, median per КБЖУ value; a photo the vision model flags as a nutrition label returns verbatim — averaging printed macros with text-model guesses corrupts them). `ollamaChatJson` takes `retries` and re-asks with a firmer JSON nudge on a prose reply; text-only lookups are pinned to glm-5.2/qwen3.5 because a saved vision model answers them with prose, diet menu generation, voice command router (`voiceCommandService.ts`: intent JSON via gemma4 → food/task/sport/water/weight/note; unknown → inbox task), dictated-text proofread (`PolishTextButton`, gemma4)
 - **Voice:** offline dictation via whisper.rn (`src/services/whisperService.ts`): PCM mic stream (@fugood/react-native-audio-pcm-stream, re-`init()` before EVERY start — native releases recorder on stop) → WAV → whisper.cpp, model ggml-base-q5_1 (~59MB) downloaded on first use to documents/whisper/. System SpeechRecognizer is dead on ColorOS (no default service, error 5/10, RECOGNIZE_SPEECH not exported) — don't retry that path. `VoiceInputButton` (day notes, QuickAddBar), `VoiceCommandButton` (tab bar FAB)
 - **Secrets:** bot token and AI keys live in Android Keystore (`expo-secure-store`, `src/services/secrets.ts`), NOT in the settings table
-- **Notifications:** `expo-notifications` (daily/weekly/task/flight/payment reminders) in `src/utils/notifications.ts`; `expo-audio` for the rest-timer beep (`assets/beep.wav`)
+- **Notifications:** `expo-notifications` (daily/weekly/task/flight/payment reminders) in `src/utils/notifications.ts`; `expo-audio` for the in-screen rest-timer beep (`assets/beep.wav`) plus a scheduled `rest-timer` notification so it still fires when the screen is left or the app is backgrounded
 - **Telegram:** Bot API integration for adding tasks/flights/health/docs via commands; trusted-chat allowlist (first seen chat)
 
 ## Project Structure
@@ -31,7 +31,7 @@ src/
     DayReviewScreen.tsx  # Обзор дня: sleep/ratings/sport/food(kcal+БЖУ+fasting window)/goals
   store/                 # Zustand stores (20+)
   db/
-    database.ts          # SQLite schema, migrations (v0-v47), queries
+    database.ts          # SQLite schema, migrations (v0-v50), queries
     migrate.ts           # AsyncStorage -> SQLite one-time migration
     seed.ts              # Preset data (exercises)
     healthPresets.ts     # Health metric presets
@@ -73,7 +73,7 @@ modules/expo-file-copy/  # Custom Expo module
 - **Sport/Exercise:** Weight types (0=bodyweight, 10=dumbbells, 100=barbell), calories per rep, priority 1-10 (higher = prefer in plans), workout programs (programs -> days -> day_exercises). Sport entry types include `walk` (steps; 1000 ≈ 0.42 kcal/kg). Gym kcal amortized ×3 (`SESSION_REST_AMORTIZATION` in utils/calories.ts — covers rest between sets); casual daily counters are NOT amortized. Cardio kcal shown in DayReview rows (orange, right)
 - **Workout plan:** `workout_plan` table — exercises per date with optional targets (sets/reps/weight); done-state derived from workout_logs for that date
 - **Exercise images:** files in `files/exercise_images/<id>.<ext>`, relative path stored in `exercises.image_data`; GIFs supported (expo.gif.enabled)
-- **Travel:** Flights + hotels, multi-traveler support via M2M table; hotels carry `address` for Google Maps deep link
+- **Travel:** `flights` table holds three kinds — `flight` / `hotel` / `event`; multi-traveler support via M2M table; hotels and events carry `address` for Google Maps deep link. Reminders: flights get an automatic 3h-before-departure one, but `reminder_at` (explicit ISO datetime, set in FlightForm for events) wins when present
 - **Documents:** Name + sorted images, attachments system for any entity
 - **Nutrition:** `nutrition_entries` (diary, per-100g macros + portion), `nutrition_plan` (editable day menu with `ingredients` JSON), `food_catalog` (offline product DB: ~100 seeded + 13k RU products imported per-device from OFF, source `data/off-ru-foods.zip`). Catalog search is in-memory (`foodDatabase.ts` cache) — SQLite lower()/LIKE is ASCII-only and breaks Cyrillic case matching. Online search: FatSecret (OAuth2 keys in SecureStore, IP-whitelisted at platform.fatsecret.com, badge FS) + Open Food Facts. "Чем добрать" suggestions run ONLY on button press (beam search blocks JS thread; per-food meta precomputed — ICU calls out of hot loops, was 7.9s on Hermes). Diary long-press: copy entry to today. Daily goals + diet split in settings (`nutritionGoal*`, `nutritionDiet`). Shopping list aggregates plan ingredients across days; bought state in `shoppingChecked` setting (shoppingStore). Fasting window = last meal today → first meal next day
 - **Money:** `accounts` + `transactions` (Счета), `recurring_payments` (Платежи tab): due date, recurrence once/weekly/monthly/quarterly/semiannual/yearly, optional linked account, 3-day/1-day reminders; currencies RUB/EUR/USD($)/USDT(₮)
@@ -114,7 +114,7 @@ scripts/db-push.sh [in.db]                # Push DB back (force-stops the app)
 
 - UI strings are in Russian
 - Android: `com.uspevatel.app`; with `USPEVATEL_RELEASE_*` credentials release is production-signed and non-debuggable. Without them (personal devices) release falls back to debug-keystore signing and stays debuggable so `scripts/db-pull.sh`/`db-push.sh` (`run-as`) keep working. Plain `assembleDebug` does NOT embed the JS bundle (needs Metro) — ship `assembleRelease`.
-- DB migrations are incremental (v0→v49); real failures propagate (schema_version only advances on success), duplicate-column re-runs are ignored
+- DB migrations are incremental (v0→v50); real failures propagate (schema_version only advances on success), duplicate-column re-runs are ignored
 - `tsc --noEmit` is clean — keep it that way
 - Two phones run this app (owner + family member); data is per-device, no sync between them. DB changes via scripts must respect whichever phone is connected
 - Google Sheets sync is dead (removed v8.12); folder sync is disabled in current builds
