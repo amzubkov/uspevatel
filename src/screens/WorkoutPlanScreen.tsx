@@ -9,6 +9,8 @@ import { getSetting, setSetting, getOllamaModel, DEFAULT_MODEL, SUGGESTED_MODELS
 import { ActivityIndicator } from 'react-native';
 import { useSettingsStore } from '../store/settingsStore';
 import { colors } from '../utils/theme';
+import { muscleStats, overdueLevel, plannedSetsByMuscle, VolumeState } from '../utils/muscleVolume';
+import { MuscleCode } from '../db/muscleMap';
 
 const WEEKDAYS = WEEKDAYS_SUN;
 const shiftDate = shiftDateStr;
@@ -45,6 +47,11 @@ export function WorkoutPlanScreen() {
   const addDay = useExerciseStore((s) => s.addDay);
   const removeDay = useExerciseStore((s) => s.removeDay);
   const addExerciseToDay = useExerciseStore((s) => s.addExerciseToDay);
+  const muscles = useExerciseStore((s) => s.muscles);
+  const profiles = useExerciseStore((s) => s.profiles);
+  const profilePriorities = useExerciseStore((s) => s.profilePriorities);
+  const activeProfile = useExerciseStore((s) => s.activeProfile);
+  const setActiveProfile = useExerciseStore((s) => s.setActiveProfile);
   const removeExerciseFromDay = useExerciseStore((s) => s.removeExerciseFromDay);
 
   const [date, setDate] = useState(toDateStr(new Date()));
@@ -53,6 +60,8 @@ export function WorkoutPlanScreen() {
   const [showCopyPicker, setShowCopyPicker] = useState(false);
   const [search, setSearch] = useState('');
   const [pickerTag, setPickerTag] = useState<string | null>(null);
+  const [pickerMuscle, setPickerMuscle] = useState<MuscleCode | null>(null);
+  const [showAllMuscles, setShowAllMuscles] = useState(false);
   // picker destination: today's plan or a program day being edited
   const [pickerTargetDay, setPickerTargetDay] = useState<number | null>(null);
   // when set, picking an exercise replaces this plan item instead of adding
@@ -68,6 +77,7 @@ export function WorkoutPlanScreen() {
   const [aiModel, setAiModel] = useState(DEFAULT_MODEL);
   const [aiGoal, setAiGoal] = useState('ОФП');
   const [aiNotes, setAiNotes] = useState('');
+  const [weeklyWorkouts, setWeeklyWorkouts] = useState(3);
 
   const runAiPlan = async (minutes: number) => {
     setShowAiSetup(false);
@@ -76,6 +86,7 @@ export function WorkoutPlanScreen() {
       await setSetting('ollamaModel', aiModel.trim() || DEFAULT_MODEL);
       await setSetting('aiGoal', aiGoal);
       await setSetting('aiRestrictions', aiNotes.trim());
+      await setSetting('weeklyWorkouts', String(weeklyWorkouts));
       const plan = await requestAiPlan(date, minutes);
       setAiPlan(plan);
     } catch (e: any) {
@@ -88,6 +99,7 @@ export function WorkoutPlanScreen() {
     setAiModel(await getOllamaModel());
     setAiGoal((await getSetting('aiGoal')) || 'ОФП');
     setAiNotes(await getSetting('aiRestrictions'));
+    setWeeklyWorkouts(parseInt(await getSetting('weeklyWorkouts'), 10) || 3);
     setShowAiSetup(true);
   };
 
@@ -232,19 +244,80 @@ export function WorkoutPlanScreen() {
     return Array.from(tags).sort();
   }, [exercises]);
 
+  const activePriorities = profilePriorities[activeProfile] ?? {};
+
+  const stats = useMemo(
+    () => muscleStats({ muscles, exercises, logs, priorities: activePriorities, date }),
+    [muscles, exercises, logs, activePriorities, date],
+  );
+
+  // Keep the strip to one line: only muscles that matter in this style, the rest
+  // behind "ещё N". Overdue high-priority muscles are always among them.
+  const topStats = useMemo(
+    () => (showAllMuscles ? stats : stats.filter((s) => s.priority >= 8)),
+    [stats, showAllMuscles],
+  );
+  const hiddenStatsCount = stats.length - topStats.length;
+
+  const muscleNameByCode = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const muscle of muscles) map.set(muscle.code, muscle.name);
+    return map;
+  }, [muscles]);
+
+  const overdueMuscles = useMemo(() => {
+    const set = new Set<string>();
+    for (const stat of stats) if (overdueLevel(stat) !== 'none') set.add(stat.code);
+    return set;
+  }, [stats]);
+
+  // What the day's plan will still add — items already logged today are in
+  // setsLast7 already, counting them twice would inflate the projection.
+  const plannedByMuscle = useMemo(
+    () => plannedSetsByMuscle({
+      exercises,
+      logs,
+      items: dayPlan
+        .filter((p) => !dayLogsByEx.has(p.exerciseId))
+        .map((p) => ({ exerciseId: p.exerciseId, sets: p.sets })),
+      date,
+    }),
+    [exercises, logs, dayPlan, dayLogsByEx, date],
+  );
+
+  const volumeByMuscle = useMemo(() => {
+    const map = new Map<string, VolumeState>();
+    for (const stat of stats) map.set(stat.code, stat.volumeState);
+    return map;
+  }, [stats]);
+
   const pickerList = useMemo(() => {
     const q = search.trim().toLowerCase();
     const plannedIds = pickerTargetDay != null
       ? new Set(editDayExs.map((e) => e.id))
       : new Set(dayPlan.map((p) => p.exerciseId));
-    return exercises.filter((e) => {
-      if (plannedIds.has(e.id)) return false;
-      const tags = splitTags(e.tag);
-      if (pickerTag && !tags.includes(pickerTag)) return false;
-      if (q && !e.name.toLowerCase().includes(q) && !tags.some((t) => t.toLowerCase().includes(q))) return false;
-      return true;
-    });
-  }, [exercises, dayPlan, search, pickerTag, pickerTargetDay, editDayExs]);
+    // Score = how much the muscle matters in this style × how good the exercise
+    // is for it, nudged by the week: nothing yet pulls up, over the target band
+    // pushes down. Without the penalty only volume could ever grow.
+    const score = (e: Exercise) => {
+      const muscle = e.primaryMuscle;
+      const groupPriority = muscle ? activePriorities[muscle] ?? 5 : 4;
+      const overdue = muscle && overdueMuscles.has(muscle) ? 2 : 0;
+      const volume = muscle ? volumeByMuscle.get(muscle) : undefined;
+      const weekly = volume === 'zero' ? 2 : volume === 'under' ? 1 : volume === 'over' ? -3 : 0;
+      return groupPriority * ((e.priority ?? 5) / 10) + overdue + weekly;
+    };
+    return exercises
+      .filter((e) => {
+        if (plannedIds.has(e.id)) return false;
+        if (pickerMuscle && e.primaryMuscle !== pickerMuscle) return false;
+        const tags = splitTags(e.tag);
+        if (pickerTag && !tags.includes(pickerTag)) return false;
+        if (q && !e.name.toLowerCase().includes(q) && !tags.some((t) => t.toLowerCase().includes(q))) return false;
+        return true;
+      })
+      .sort((a, b) => score(b) - score(a) || (b.priority ?? 5) - (a.priority ?? 5));
+  }, [exercises, dayPlan, search, pickerTag, pickerMuscle, pickerTargetDay, editDayExs, activePriorities, overdueMuscles, volumeByMuscle]);
 
   const handleCopyPrev = async () => {
     if (!prevWorkoutDate) return;
@@ -336,18 +409,104 @@ export function WorkoutPlanScreen() {
 
   return (
     <View style={[styles.container, { backgroundColor: c.background }]}>
-      {/* Date navigation */}
-      <View style={styles.dateRow}>
-        <TouchableOpacity onPress={() => setDate(shiftDate(date, -1))} style={styles.dateArrow}>
-          <Text style={{ color: c.primary, fontSize: 22, fontWeight: '700' }}>‹</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={() => setDate(toDateStr(new Date()))}>
-          <Text style={[styles.dateText, { color: c.text }]}>{fmtDate(date)}</Text>
-        </TouchableOpacity>
-        <TouchableOpacity onPress={() => setDate(shiftDate(date, 1))} style={styles.dateArrow}>
-          <Text style={{ color: c.primary, fontSize: 22, fontWeight: '700' }}>›</Text>
-        </TouchableOpacity>
+      {/* Muscle priorities as a column on the left, date on the right */}
+      <View style={styles.headerRow}>
+        <View style={styles.muscleTable}>
+          {topStats.length > 0 && (
+            <View style={styles.muscleLine}>
+              <Text style={[styles.muscleName, styles.muscleHead, { color: c.textSecondary }]}>мышца</Text>
+              <Text style={[styles.musclePrio, styles.muscleHead, { color: c.textSecondary }]}>★</Text>
+              <Text style={[styles.muscleDays, styles.muscleHead, { color: c.textSecondary }]}>посл.</Text>
+              <Text style={[styles.muscleSets, styles.muscleHead, { color: c.textSecondary }]}>7дн</Text>
+            </View>
+          )}
+          {topStats.map((stat) => {
+            const level = overdueLevel(stat);
+            const color = level === 'late' ? '#EF4444' : level === 'warn' ? '#F59E0B' : c.textSecondary;
+            return (
+              <TouchableOpacity
+                key={stat.code}
+                style={styles.muscleLine}
+                onPress={() => {
+                  setPickerMuscle(stat.code);
+                  setPickerTag(null);
+                  setShowPicker(true);
+                }}
+              >
+                <Text style={[styles.muscleName, { color: c.text }]} numberOfLines={1}>{stat.short}</Text>
+                <Text style={[styles.musclePrio, { color: c.primary }]}>{stat.priority}</Text>
+                <Text style={[styles.muscleDays, { color }]}>
+                  {stat.daysSince == null ? '—' : `${stat.daysSince}д`}
+                </Text>
+                <Text style={styles.muscleSets} numberOfLines={1}>
+                  <Text
+                    style={{
+                      color: stat.volumeState === 'zero' ? '#EF4444'
+                        : stat.volumeState === 'under' ? '#F59E0B'
+                        : stat.volumeState === 'over' ? '#0EA5E9'
+                        : c.textSecondary,
+                    }}
+                  >
+                    {stat.setsLast7}
+                  </Text>
+                  {plannedByMuscle.get(stat.code) ? (
+                    <Text style={{ color: '#22C55E' }}>+{plannedByMuscle.get(stat.code)}</Text>
+                  ) : null}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+          {/* Expanded means hiddenStatsCount is 0, so it cannot gate the toggle —
+              otherwise the button vanishes and there is no way back to 5 rows. */}
+          {(showAllMuscles || hiddenStatsCount > 0) && (
+            <TouchableOpacity onPress={() => setShowAllMuscles((v) => !v)} hitSlop={{ top: 4, bottom: 8, left: 8, right: 8 }}>
+              <Text style={[styles.muscleMore, { color: c.primary }]}>
+                {showAllMuscles ? 'свернуть ▴' : `ещё ${hiddenStatsCount} ▾`}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        <View style={styles.dateBlock}>
+          <View style={styles.dateRow}>
+            <TouchableOpacity onPress={() => setDate(shiftDate(date, -1))} style={styles.dateArrow}>
+              <Text style={{ color: c.primary, fontSize: 20, fontWeight: '700' }}>‹</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setDate(toDateStr(new Date()))}>
+              <Text style={[styles.dateText, { color: c.text }]}>{fmtDate(date)}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setDate(shiftDate(date, 1))} style={styles.dateArrow}>
+              <Text style={{ color: c.primary, fontSize: 20, fontWeight: '700' }}>›</Text>
+            </TouchableOpacity>
+          </View>
+
+        </View>
       </View>
+
+      {/* Style switches the whole priority column — full width, own line */}
+      {profiles.length > 0 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={styles.styleBar}
+          contentContainerStyle={styles.styleBarContent}
+        >
+          {profiles.map((p) => (
+            <TouchableOpacity
+              key={p.code}
+              style={[styles.tagChip, activeProfile === p.code && { backgroundColor: c.primary }]}
+              onPress={() => setActiveProfile(p.code)}
+            >
+              <Text style={[styles.tagChipText, { color: activeProfile === p.code ? '#FFF' : c.textSecondary }]}>
+                {p.name}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </ScrollView>
+      )}
+
+      {/* Everything below the rule is the plan for the selected day */}
+      <View style={[styles.headerRule, { backgroundColor: c.border }]} />
 
       {dayPlan.length > 0 && (
         <Text style={[styles.progress, { color: doneCount === dayPlan.length ? '#22C55E' : c.textSecondary }]}>
@@ -359,7 +518,7 @@ export function WorkoutPlanScreen() {
         data={dayPlan}
         keyExtractor={(p) => String(p.id)}
         renderItem={renderItem}
-        contentContainerStyle={dayPlan.length === 0 ? styles.emptyContainer : { padding: 12, gap: 8, paddingBottom: 120 }}
+        contentContainerStyle={dayPlan.length === 0 ? styles.emptyContainer : { padding: 10, gap: 6, paddingBottom: 120 }}
         ListEmptyComponent={
           <View style={styles.empty}>
             <Text style={{ fontSize: 48 }}>📝</Text>
@@ -507,6 +666,20 @@ export function WorkoutPlanScreen() {
                   onPress={() => setAiGoal(g)}
                 >
                   <Text style={[styles.tagChipText, { color: aiGoal === g ? '#FFF' : c.textSecondary }]}>{g}</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <Text style={[styles.aiLabel, { color: c.textSecondary, marginTop: 8 }]}>
+              Тренировок в неделю (недельная норма делится на это число, чтобы не свалить всё в один день):
+            </Text>
+            <View style={styles.chipRow}>
+              {[2, 3, 4, 5, 6].map((n) => (
+                <TouchableOpacity
+                  key={n}
+                  style={[styles.tagChip, weeklyWorkouts === n && { backgroundColor: c.primary }]}
+                  onPress={() => setWeeklyWorkouts(n)}
+                >
+                  <Text style={[styles.tagChipText, { color: weeklyWorkouts === n ? '#FFF' : c.textSecondary }]}>{n}</Text>
                 </TouchableOpacity>
               ))}
             </View>
@@ -705,7 +878,7 @@ export function WorkoutPlanScreen() {
             </Text>
             <TouchableOpacity
               hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-              onPress={() => { setShowPicker(false); setSearch(''); setPickerTag(null); setPickerTargetDay(null); setReplaceItem(null); }}
+              onPress={() => { setShowPicker(false); setSearch(''); setPickerTag(null); setPickerMuscle(null); setPickerTargetDay(null); setReplaceItem(null); }}
             >
               <Text style={{ color: c.primary, fontSize: 16, fontWeight: '600' }}>Готово</Text>
             </TouchableOpacity>
@@ -719,6 +892,18 @@ export function WorkoutPlanScreen() {
             autoCorrect={false}
             autoCapitalize="none"
           />
+          {pickerMuscle && (
+            <View style={styles.tagBarContent}>
+              <TouchableOpacity
+                style={[styles.tagChip, { backgroundColor: c.primary }]}
+                onPress={() => setPickerMuscle(null)}
+              >
+                <Text style={[styles.tagChipText, { color: '#FFF' }]}>
+                  {muscleNameByCode.get(pickerMuscle) ?? pickerMuscle} ✕
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
           <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tagBar} contentContainerStyle={styles.tagBarContent}>
             <TouchableOpacity
               style={[styles.tagChip, !pickerTag && { backgroundColor: c.primary }]}
@@ -766,7 +951,9 @@ export function WorkoutPlanScreen() {
                     <Text style={{ color: c.primary, fontWeight: '600' }}>⭐{item.priority ?? 5}</Text>
                     <Text style={{ color: c.textSecondary }}>
                       {lastEverByEx.has(item.id) ? `  ·  посл.: ${fmtDate(lastEverByEx.get(item.id)!)}` : '  ·  ещё не делали'}
-                      {item.tag ? `  ·  ${item.tag}` : ''}
+                      {item.primaryMuscle
+                        ? `  ·  ${muscleNameByCode.get(item.primaryMuscle) ?? item.primaryMuscle}`
+                        : item.tag ? `  ·  ${item.tag}` : ''}
                     </Text>
                   </Text>
                 </View>
@@ -786,14 +973,29 @@ export function WorkoutPlanScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  dateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingTop: 12, paddingBottom: 4 },
-  dateArrow: { paddingHorizontal: 20, paddingVertical: 4 },
-  dateText: { fontSize: 18, fontWeight: '700', minWidth: 130, textAlign: 'center' },
-  progress: { textAlign: 'center', fontSize: 13, fontWeight: '600', marginBottom: 4 },
-  exRow: { flexDirection: 'row', alignItems: 'center', padding: 10, gap: 10, borderRadius: 10, borderWidth: 1 },
-  exImage: { width: 48, height: 48, borderRadius: 8 },
-  exImagePlaceholder: { width: 48, height: 48, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  exName: { fontSize: 15, fontWeight: '600' },
+  headerRow: { flexDirection: 'row', alignItems: 'flex-start', paddingHorizontal: 10, paddingTop: 4, gap: 16 },
+  muscleTable: { width: 164 },
+  muscleLine: { flexDirection: 'row', alignItems: 'center' },
+  muscleName: { fontSize: 11, fontWeight: '600', width: 60, lineHeight: 15 },
+  musclePrio: { fontSize: 11, fontWeight: '700', width: 16, textAlign: 'right', lineHeight: 15 },
+  muscleDays: { fontSize: 11, fontWeight: '600', width: 32, textAlign: 'right', lineHeight: 15 },
+  muscleSets: { fontSize: 11, fontWeight: '600', width: 54, textAlign: 'right', lineHeight: 15 },
+  muscleHead: { fontSize: 9, fontWeight: '600', textTransform: 'uppercase' },
+  muscleMore: { fontSize: 10, fontWeight: '600', paddingTop: 2 },
+  dateBlock: { flex: 1, alignItems: 'flex-end' },
+  headerRule: { height: 1, marginTop: 6, marginBottom: 2 },
+  dateRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 2 },
+  // flexShrink: 0 is load-bearing — with the muscle list expanded the header grows
+  // and flexbox squeezed this row down to a few pixels, clipping the chip labels.
+  styleBar: { maxHeight: 30, flexGrow: 0, flexShrink: 0, marginTop: 4 },
+  styleBarContent: { gap: 5, alignItems: 'center', paddingHorizontal: 10 },
+  dateArrow: { paddingHorizontal: 6, paddingVertical: 4 },
+  dateText: { fontSize: 15, fontWeight: '700', textAlign: 'center', paddingHorizontal: 2 },
+  progress: { textAlign: 'center', fontSize: 12, fontWeight: '600', marginBottom: 2 },
+  exRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 8, gap: 8, borderRadius: 10, borderWidth: 1 },
+  exImage: { width: 38, height: 38, borderRadius: 8 },
+  exImagePlaceholder: { width: 38, height: 38, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  exName: { fontSize: 14, fontWeight: '600' },
   emptyContainer: { flex: 1 },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', gap: 8 },
   emptyText: { fontSize: 17, fontWeight: '600' },

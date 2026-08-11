@@ -8,6 +8,7 @@ import { useDailyLogStore } from '../store/dailyLogStore';
 import { ollamaChatJson, getSetting, setSetting } from './ollamaClient';
 import { isValidDateStr, shiftDateStr, todayStr } from '../utils/date';
 import { normalizeWorkoutPlan } from '../utils/aiValidation';
+import { muscleStats, workoutDaysLast7 } from '../utils/muscleVolume';
 
 export { getOllamaKey, setOllamaKey, getOllamaModel, setOllamaModel, SUGGESTED_MODELS } from './ollamaClient';
 
@@ -80,12 +81,52 @@ async function buildContext(targetDate: string, minutes: number): Promise<string
     .map((e) => `${e.date}: ${e.type} ${e.count}`)
     .join('; ') || 'нет';
 
-  // Catalog: id, name, tag, priority, last done
+  // Catalog: id, name, primary muscle, tag, priority, last done
   const lastDone = new Map<number, string>();
   for (const l of logs) if (!lastDone.has(l.exerciseId)) lastDone.set(l.exerciseId, l.date);
+  const { muscles, profiles, profilePriorities, activeProfile } = useExerciseStore.getState();
+  const muscleNames = new Map(muscles.map((m) => [m.code, m.name]));
+  const activePriorities = profilePriorities[activeProfile] ?? {};
   const catalog = exercises
-    .map((e) => `${e.id}|${e.name}|${e.tag || '-'}|★${e.priority}|посл:${lastDone.get(e.id) || 'никогда'}`)
+    .map((e) => {
+      const muscle = e.primaryMuscle ? muscleNames.get(e.primaryMuscle) ?? e.primaryMuscle : '-';
+      return `${e.id}|${e.name}|${muscle}|${e.tag || '-'}|★${e.priority}|посл:${lastDone.get(e.id) || 'никогда'}`;
+    })
     .join('\n');
+
+  // Muscle priorities of the active style plus how long each has been idle —
+  // this is what should decide the day, not the exercise ★ alone.
+  const stats = muscleStats({ muscles, exercises, logs, priorities: activePriorities, date: targetDate });
+  const profileName = profiles.find((p) => p.code === activeProfile)?.name || activeProfile;
+  const muscleBlock = stats
+    .map((s) => {
+      const state = s.volumeState === 'zero' ? 'НОЛЬ'
+        : s.volumeState === 'under' ? 'недобор'
+        : s.volumeState === 'over' ? 'ПЕРЕБОР'
+        : 'норма';
+      return `${s.name}: приоритет ${s.priority}, ${s.daysSince == null ? 'ни разу' : `${s.daysSince} дн. назад`}, подходов за 7 дн ${s.setsLast7} из нормы ${s.targetMin}-${s.targetMax} (${state})`;
+    })
+    .join('\n');
+  const behind = stats
+    .filter((s) => s.priority >= 7 && (s.daysSince == null || s.daysSince > 7))
+    .map((s) => s.name)
+    .join(', ') || 'нет';
+  // Zero weighted sets over the last 7 days: the muscle got nothing at all this
+  // week, which matters more than "how many days since the last time".
+  const untouched = stats
+    .filter((s) => s.priority >= 6 && s.setsLast7 === 0)
+    .map((s) => `${s.name} (приоритет ${s.priority})`)
+    .join(', ') || 'нет';
+  const over = stats
+    .filter((s) => s.volumeState === 'over')
+    .map((s) => `${s.name} (${s.setsLast7} из ${s.targetMin}-${s.targetMax})`)
+    .join(', ') || 'нет';
+
+  // Weekly frequency turns the weekly targets into a per-session budget: without
+  // it the model crams every underworked muscle into one day.
+  const weeklyWorkouts = Math.max(1, Math.min(7, parseInt(await getSetting('weeklyWorkouts'), 10) || 3));
+  const doneThisWeek = workoutDaysLast7(logs, targetDate);
+  const sessionsLeft = Math.max(0, weeklyWorkouts - doneThisWeek);
 
   // Sleep & wellbeing, last 3 daily logs
   const recentDaily = dailyLogs
@@ -122,6 +163,15 @@ async function buildContext(targetDate: string, minutes: number): Promise<string
 
   return `Пол: ${sex}. Вес тела: ${bodyWeight} кг. Дата планируемой тренировки: ${targetDate}.
 ЦЕЛЬ ТРЕНИРОВОК: ${goal}. ДОСТУПНОЕ ВРЕМЯ: ${minutes} минут.
+СТИЛЬ ТРЕНИРОВОК: ${profileName}.
+
+ПРИОРИТЕТЫ МЫШЦ В ЭТОМ СТИЛЕ (1-10) И ДАВНОСТЬ ПРОРАБОТКИ:
+${muscleBlock}
+
+ОТСТАЮТ (высокий приоритет, давно не работали — начни с них): ${behind}
+НИ ОДНОГО ПОДХОДА ЗА 7 ДНЕЙ (при приоритете ≥6): ${untouched}
+ПЕРЕБОР ЗА 7 ДНЕЙ (не добавляй объём): ${over}
+ЧАСТОТА: ${weeklyWorkouts} тренировок в неделю, за последние 7 дней проведено ${doneThisWeek}, осталось ${sessionsLeft} (считая эту).
 ${restrictions ? `ОГРАНИЧЕНИЯ (соблюдать строго!): ${restrictions}\n` : ''}
 СОН И САМОЧУВСТВИЕ (последние дни):
 ${recentDaily}
@@ -137,7 +187,7 @@ ${upcoming}
 ПРОГРАММЫ ПОЛЬЗОВАТЕЛЯ (дни и состав):
 ${programsText}
 
-КАТАЛОГ УПРАЖНЕНИЙ (id|название|группа|приоритет 1-10|последний раз):
+КАТАЛОГ УПРАЖНЕНИЙ (id|название|основная мышца|старый тег|приоритет 1-10|последний раз):
 ${catalog}`;
 }
 
@@ -145,10 +195,12 @@ const SYSTEM_PROMPT = `Ты тренер по силовой подготовк�
 
 Правила:
 1. ВОССТАНОВЛЕНИЕ: группа мышц после тяжёлой работы отдыхает 48-72 ч. Смотри историю и не назначай недовосстановленные группы.
-2. ПРИОРИТЕТЫ: при прочих равных выбирай упражнения с высоким ★. Упражнение ★8-10 назначай чаще, ★1-3 — редко.
+2. ПРИОРИТЕТЫ: сначала смотри приоритет МЫШЦЫ в текущем стиле, потом ★ упражнения внутри этой мышцы. Мышца с приоритетом 9-10 должна попадать в неделю 2-3 раза, с приоритетом 1-3 — почти никогда, даже если упражнение на неё ★10. Отстающие мышцы из списка ставь первыми.
 3. ОБЪЁМ: подбирай число упражнений под доступное время (~8-10 мин на упражнение с разминочными). 45 мин ≈ 5, 60 мин ≈ 6-7, 90 мин ≈ 8-9. Начинай с тяжёлых базовых.
 4. ВЕСА И ПРОГРЕССИЯ: рабочие веса из истории. Если в прошлый раз все подходы упражнения выполнены (повторы не падали) — прибавь 2.5 кг. Новое упражнение — консервативный вес. Без веса — weight=0.
-5. БАЛАНС: жимы/тяги, отстающие группы (давно не работались).
+5. БАЛАНС: жимы/тяги. Мышцы из списка «НИ ОДНОГО ПОДХОДА ЗА 7 ДНЕЙ» закрывай в первую очередь — недельный ноль важнее, чем «давно не делали»: если такая мышца восстановлена, минимум одно упражнение на неё в этом дне обязательно.
+5а. НОРМА ОБЪЁМА: у каждой мышцы есть недельная норма подходов. «ПЕРЕБОР» — не бери эту мышцу вообще, даже основной работой. «норма» — только если осталось место после недобора. Считай, что подход основного упражнения даёт мышце 1, вспомогательного 0.5.
+5б. РАСПРЕДЕЛЕНИЕ ПО НЕДЕЛЕ: не пихай весь недобор в один день. За одну тренировку одной мышце давай не больше (норма_макс ÷ частота_в_неделю) + 2 подхода. Если осталось несколько тренировок, раскидай недобор по ним: сегодня закрой самые просроченные и нулевые, остальное оставь на следующие. Если осталась ОДНА тренировка — приоритет нулевым мышцам с высшим приоритетом, а не всем подряд.
 6. СОН И САМОЧУВСТВИЕ: сон < 6.5 ч или мотивация ≤ 2 — снизь объём на треть и не прибавляй веса.
 7. ЦЕЛЬ: масса — 6-10 повторов, отдых 2-3 мин; сила — 3-6 повторов, тяжело; похудение — 12-15 повторов, суперсеты, короткий отдых 45-60 сек + в конце 15-20 мин кардио (упомяни в summary); ОФП — 8-12, разнообразие.
 7а. ПОЛ: женский + похудение/ОФП — акцент на низ тела и ягодицы (hip thrust, присед, выпады, отведения) ~60% объёма, верх лёгкими весами на 12-15 повторов; мужской + похудение — сохранять тяжёлую базу (присед/тяги/жимы), урезать изоляцию, а не компаунды.

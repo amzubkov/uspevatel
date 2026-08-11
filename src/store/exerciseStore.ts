@@ -5,6 +5,7 @@ import { File, Paths, Directory } from 'expo-file-system';
 import { todayStr } from '../utils/date';
 import { getDb, getImageBaseDir } from '../db/database';
 import { deleteStoredFile, safeFileExtension } from './attachmentStore';
+import { DEFAULT_PROFILE, MuscleCode } from '../db/muscleMap';
 
 export interface Exercise {
   id: number;
@@ -19,6 +20,21 @@ export interface Exercise {
   priority: number; // 1-10, higher = more valuable in a program
   mediaType: string;
   isPreset: boolean;
+  // Muscle marking from exercise_muscles. A set counts fully towards primary
+  // and half towards each secondary — see muscleMap.ts.
+  primaryMuscle?: MuscleCode;
+  secondaryMuscles?: MuscleCode[];
+}
+
+export interface Muscle {
+  code: MuscleCode;
+  name: string;
+  short: string;
+}
+
+export interface TrainingProfile {
+  code: string;
+  name: string;
 }
 
 export interface WorkoutLog {
@@ -67,9 +83,15 @@ interface ExerciseState {
   programs: Program[];
   days: Day[];
   plan: PlanItem[];
+  muscles: Muscle[];
+  profiles: TrainingProfile[];
+  // profileCode -> muscleCode -> 1..10
+  profilePriorities: Record<string, Record<string, number>>;
+  activeProfile: string;
   loaded: boolean;
 
   load: () => Promise<void>;
+  setActiveProfile: (code: string) => Promise<void>;
   addExercise: (name: string, weightType: number, tag?: string, description?: string, imageUri?: string, caloriesPerRep?: number) => Promise<number>;
   updateExercise: (id: number, updates: Partial<Pick<Exercise, 'name' | 'imageUri' | 'weightType' | 'tag' | 'description' | 'caloriesPerRep' | 'priority'>>) => Promise<void>;
   removeExercise: (id: number) => Promise<void>;
@@ -176,6 +198,10 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
   programs: [],
   days: [],
   plan: [],
+  muscles: [],
+  profiles: [],
+  profilePriorities: {},
+  activeProfile: DEFAULT_PROFILE,
   loaded: false,
 
   load: async () => {
@@ -190,8 +216,48 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
     const planRows = await db.getAllAsync<{ id: number; date: string; exercise_id: number; order_num: number; sets: number | null; reps: number | null; weight: number | null }>(
       'SELECT * FROM workout_plan ORDER BY date, order_num, id'
     );
+    const muscleRows = await db.getAllAsync<{ code: MuscleCode; name: string; short_name: string }>(
+      'SELECT code, name, short_name FROM muscles ORDER BY order_num, code'
+    );
+    const profileRows = await db.getAllAsync<{ code: string; name: string }>(
+      'SELECT code, name FROM training_profiles ORDER BY order_num, code'
+    );
+    const priorityRows = await db.getAllAsync<{ profile_code: string; muscle_code: string; priority: number }>(
+      'SELECT profile_code, muscle_code, priority FROM profile_priorities'
+    );
+    const markingRows = await db.getAllAsync<{ exercise_id: number; muscle_code: MuscleCode; role: string }>(
+      'SELECT exercise_id, muscle_code, role FROM exercise_muscles'
+    );
+    const activeRow = await db.getFirstAsync<{ value: string }>(
+      "SELECT value FROM settings WHERE key = 'trainingProfile'"
+    );
+
+    const priorities: Record<string, Record<string, number>> = {};
+    for (const row of priorityRows) {
+      (priorities[row.profile_code] ||= {})[row.muscle_code] = row.priority;
+    }
+    const markings = new Map<number, { primary?: MuscleCode; secondary: MuscleCode[] }>();
+    for (const row of markingRows) {
+      const entry = markings.get(row.exercise_id) || { secondary: [] };
+      if (row.role === 'primary') entry.primary = row.muscle_code;
+      else entry.secondary.push(row.muscle_code);
+      markings.set(row.exercise_id, entry);
+    }
+
+    const active = activeRow?.value && priorities[activeRow.value] ? activeRow.value : DEFAULT_PROFILE;
+
     set({
-      exercises: exRows.map(rowToExercise),
+      exercises: exRows.map((row) => {
+        const exercise = rowToExercise(row);
+        const marking = markings.get(exercise.id);
+        if (marking?.primary) exercise.primaryMuscle = marking.primary;
+        if (marking?.secondary.length) exercise.secondaryMuscles = marking.secondary;
+        return exercise;
+      }),
+      muscles: muscleRows.map((r) => ({ code: r.code, name: r.name, short: r.short_name })),
+      profiles: profileRows.map((r) => ({ code: r.code, name: r.name })),
+      profilePriorities: priorities,
+      activeProfile: active,
       logs: logRows.map(rowToLog),
       programs: progRows.map((r) => ({ id: r.id, name: r.name })),
       days: dayRows.map((r) => ({ id: r.id, programId: r.program_id, dayNumber: r.day_number, name: r.name, description: r.description })),
@@ -201,6 +267,13 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
       })),
       loaded: true,
     });
+  },
+
+  setActiveProfile: async (code) => {
+    if (!get().profilePriorities[code]) return;
+    set({ activeProfile: code });
+    const db = await getDb();
+    await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', ['trainingProfile', code]);
   },
 
   addExercise: async (name, weightType, tag, description, imageUri, caloriesPerRep) => {

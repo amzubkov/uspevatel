@@ -2,6 +2,12 @@ import * as SQLite from "expo-sqlite";
 import { seedExercises } from "./seed";
 import { FOOD_CATALOG } from "./foodCatalog";
 import {
+  EXERCISE_MUSCLES,
+  MUSCLES,
+  PROFILES,
+  PROFILE_PRIORITIES,
+} from "./muscleMap";
+import {
   clearLegacyStorage,
   migrateFromAsyncStorage,
   readLegacyStorage,
@@ -56,7 +62,7 @@ export async function closeDb(): Promise<void> {
   }
 }
 
-export const SCHEMA_VERSION = 50;
+export const SCHEMA_VERSION = 51;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -492,6 +498,67 @@ async function seedFoodCatalog(db: SQLite.SQLiteDatabase): Promise<void> {
   }
 }
 
+// Muscle vocabulary and per-profile priorities are reference data owned by the
+// app, but they are seeded with INSERT OR IGNORE: once a row exists it is left
+// alone, so a future editing screen can override a priority without the next
+// launch resetting it.
+async function seedMuscleVocabulary(db: SQLite.SQLiteDatabase): Promise<void> {
+  for (const [index, muscle] of MUSCLES.entries()) {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO muscles (code, name, short_name, order_num) VALUES (?, ?, ?, ?)',
+      [muscle.code, muscle.name, muscle.short, index],
+    );
+  }
+  for (const [index, profile] of PROFILES.entries()) {
+    await db.runAsync(
+      'INSERT OR REPLACE INTO training_profiles (code, name, order_num) VALUES (?, ?, ?)',
+      [profile.code, profile.name, index],
+    );
+  }
+  // ~100 rows; skip the whole loop once they are in, this runs on every launch.
+  const needed = Object.values(PROFILE_PRIORITIES).reduce((sum, p) => sum + Object.keys(p).length, 0);
+  const have = await db.getFirstAsync<{ cnt: number }>('SELECT COUNT(*) as cnt FROM profile_priorities');
+  if ((have?.cnt ?? 0) >= needed) return;
+  for (const [profileCode, priorities] of Object.entries(PROFILE_PRIORITIES)) {
+    for (const [muscleCode, priority] of Object.entries(priorities)) {
+      await db.runAsync(
+        'INSERT OR IGNORE INTO profile_priorities (profile_code, muscle_code, priority) VALUES (?, ?, ?)',
+        [profileCode, muscleCode, priority],
+      );
+    }
+  }
+}
+
+// Mark exercises from the name-keyed map. Runs on every launch so exercises
+// added later (seed scripts, another phone) get marked too. An exercise that
+// already has any marking is skipped entirely — the user may have fixed it by
+// hand, and exercise ids are never touched, so logs and plans stay intact.
+async function syncExerciseMuscles(db: SQLite.SQLiteDatabase): Promise<void> {
+  const rows = await db.getAllAsync<{ id: number; name: string }>('SELECT id, name FROM exercises');
+  // One query for the whole marked set — this runs on every launch, so a
+  // per-exercise COUNT would mean a hundred round-trips at startup.
+  const markedRows = await db.getAllAsync<{ exercise_id: number }>(
+    'SELECT DISTINCT exercise_id FROM exercise_muscles',
+  );
+  const marked = new Set(markedRows.map((r) => r.exercise_id));
+  for (const row of rows) {
+    const mapping = EXERCISE_MUSCLES[row.name] || EXERCISE_MUSCLES[row.name.trim()];
+    if (!mapping) continue;
+    if (marked.has(row.id)) continue;
+    await db.runAsync(
+      'INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_code, role) VALUES (?, ?, ?)',
+      [row.id, mapping.primary, 'primary'],
+    );
+    for (const secondary of mapping.secondary ?? []) {
+      if (secondary === mapping.primary) continue;
+      await db.runAsync(
+        'INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_code, role) VALUES (?, ?, ?)',
+        [row.id, secondary, 'secondary'],
+      );
+    }
+  }
+}
+
 const REQUIRED_LATEST_COLUMNS: Record<string, readonly string[]> = {
   tasks: ['image_data', 'goal_type'],
   exercises: ['image_data', 'calories_per_rep', 'priority'],
@@ -505,6 +572,10 @@ const REQUIRED_LATEST_COLUMNS: Record<string, readonly string[]> = {
   nutrition_plan: ['ingredients'],
   recurring_payments: ['anchor_date'],
   telegram_inbox: ['update_id', 'item_index', 'status', 'last_error', 'processed_at'],
+  muscles: ['code', 'name', 'short_name'],
+  exercise_muscles: ['exercise_id', 'muscle_code', 'role'],
+  training_profiles: ['code', 'name'],
+  profile_priorities: ['profile_code', 'muscle_code', 'priority'],
 };
 
 async function assertLatestSchema(db: SQLite.SQLiteDatabase): Promise<void> {
@@ -585,6 +656,10 @@ async function initializeDb(): Promise<SQLite.SQLiteDatabase> {
   }
   if (currentVer === SCHEMA_VERSION) {
     await assertLatestSchema(db);
+    // Also on the no-migration path: exercises added after the v51 migration
+    // (seed scripts, manual entries, new map entries) must still get marked.
+    await seedMuscleVocabulary(db);
+    await syncExerciseMuscles(db);
     return db;
   }
 
@@ -1284,10 +1359,46 @@ async function initializeDb(): Promise<SQLite.SQLiteDatabase> {
     await alterIgnoringDuplicate('ALTER TABLE flights ADD COLUMN reminder_at TEXT;');
   }
 
+  if (currentVer < 51) {
+    // Muscle groups as first-class rows: the tag string cannot say which muscle
+    // an exercise actually trains and which merely assists, so weekly volume and
+    // goal-driven picking were impossible. Additive only — exercises untouched.
+    await db.execAsync(`
+      CREATE TABLE IF NOT EXISTS muscles (
+        code TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        short_name TEXT NOT NULL,
+        order_num INTEGER DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS exercise_muscles (
+        exercise_id INTEGER NOT NULL,
+        muscle_code TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'secondary',
+        PRIMARY KEY (exercise_id, muscle_code),
+        FOREIGN KEY (exercise_id) REFERENCES exercises(id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS training_profiles (
+        code TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        order_num INTEGER DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS profile_priorities (
+        profile_code TEXT NOT NULL,
+        muscle_code TEXT NOT NULL,
+        priority INTEGER NOT NULL,
+        PRIMARY KEY (profile_code, muscle_code)
+      );
+    `);
+  }
+
   if (currentVer === 0) {
     await seedExercises(db);
     migratedLegacyKeys = await migrateFromAsyncStorage(db, legacySnapshot);
   }
+
+  // After seedExercises so a fresh install gets its presets marked too.
+  await seedMuscleVocabulary(db);
+  await syncExerciseMuscles(db);
 
   if (currentVer < 49) {
     // Run after the v0 AsyncStorage import: older releases saved local Monday

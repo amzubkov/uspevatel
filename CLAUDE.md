@@ -7,7 +7,7 @@ Personal productivity app (GTD-based) with health tracking, travel planning, spo
 - **Mobile:** React Native 0.83 + Expo 55, TypeScript
 - **Desktop:** Tauri v2 (Rust) + React + Vite — STALE: stuck at schema v20, mobile is far ahead; do not assume it runs against current DBs
 - **State:** Zustand stores (mobile), React Context (desktop)
-- **DB:** SQLite (expo-sqlite), SCHEMA_VERSION=50
+- **DB:** SQLite (expo-sqlite), SCHEMA_VERSION=51
 - **Navigation:** React Navigation. Bottom tabs: In / Day / Routine / 🎙 (voice command FAB, not a screen) / Control (merged Control+Later+Maybe with segment chips, `LaterScreen.tsx`) / Check / All
 - **AI:** Ollama Cloud via `src/services/ollamaClient.ts`. Text default `glm-5.2`, vision `gemma4` (`DEFAULT_MODEL`/`VISION_MODEL`). `getOllamaModel()` auto-heals retired/paid saved models → default. `ollamaChatJson` has a 120s abort timeout. Features: workout planner, lab-test advisor, lab report photo parser, travel doc photo parser, food photo recognition (vision + glm-5.2 + qwen3.5, median per КБЖУ value; a photo the vision model flags as a nutrition label returns verbatim — averaging printed macros with text-model guesses corrupts them). `ollamaChatJson` takes `retries` and re-asks with a firmer JSON nudge on a prose reply; text-only lookups are pinned to glm-5.2/qwen3.5 because a saved vision model answers them with prose, diet menu generation, voice command router (`voiceCommandService.ts`: intent JSON via gemma4 → food/task/sport/water/weight/note; unknown → inbox task), dictated-text proofread (`PolishTextButton`, gemma4)
 - **Voice:** offline dictation via whisper.rn (`src/services/whisperService.ts`): PCM mic stream (@fugood/react-native-audio-pcm-stream, re-`init()` before EVERY start — native releases recorder on stop) → WAV → whisper.cpp, model ggml-base-q5_1 (~59MB) downloaded on first use to documents/whisper/. System SpeechRecognizer is dead on ColorOS (no default service, error 5/10, RECOGNIZE_SPEECH not exported) — don't retry that path. `VoiceInputButton` (day notes, QuickAddBar), `VoiceCommandButton` (tab bar FAB)
@@ -31,7 +31,8 @@ src/
     DayReviewScreen.tsx  # Обзор дня: sleep/ratings/sport/food(kcal+БЖУ+fasting window)/goals
   store/                 # Zustand stores (20+)
   db/
-    database.ts          # SQLite schema, migrations (v0-v50), queries
+    database.ts          # SQLite schema, migrations (v0-v51), queries
+    muscleMap.ts         # 14 muscle groups, 7 style profiles, exercise -> muscle map
     migrate.ts           # AsyncStorage -> SQLite one-time migration
     seed.ts              # Preset data (exercises)
     healthPresets.ts     # Health metric presets
@@ -72,6 +73,7 @@ modules/expo-file-copy/  # Custom Expo module
 - **Health:** Flexible metrics with multi-source reference ranges (WHO, MZ_RF, USPSTF, JP, CN, EU); per-person via `person_id`
 - **Sport/Exercise:** Weight types (0=bodyweight, 10=dumbbells, 100=barbell), calories per rep, priority 1-10 (higher = prefer in plans), workout programs (programs -> days -> day_exercises). Sport entry types include `walk` (steps; 1000 ≈ 0.42 kcal/kg). Gym kcal amortized ×3 (`SESSION_REST_AMORTIZATION` in utils/calories.ts — covers rest between sets); casual daily counters are NOT amortized. Cardio kcal shown in DayReview rows (orange, right)
 - **Workout plan:** `workout_plan` table — exercises per date with optional targets (sets/reps/weight); done-state derived from workout_logs for that date
+- **Muscle groups and styles:** 14 groups (`muscles`) × 7 profiles (`training_profiles`), priorities 1-10 in `profile_priorities`, per-exercise marking in `exercise_muscles` with `role` = primary/secondary. Vocabulary, the priority matrix and the name-keyed exercise map live in `src/db/muscleMap.ts`; the map is keyed by exercise NAME because the two phones' autoincrement ids diverged. `syncExerciseMuscles()` runs on every launch but skips any exercise that already has a marking, so a hand fix is never overwritten. Active style is the `trainingProfile` setting. **A set counts 1.0 for the primary muscle and 0.5 for each secondary** (`PRIMARY_WEIGHT`/`SECONDARY_WEIGHT`) — counting it fully everywhere would let ten sets of squats "cover" the glutes. Weekly volume and days-since live in `src/utils/muscleVolume.ts` (pure, unit-tested); the plan screen strip and the AI planner both read it. The old freeform `exercises.tag` is untouched and still drives the existing chip filters — it now carries the *kind* axis (`Кардио`, `Разминка`, `Растяжка`) plus legacy muscle words
 - **Exercise images:** files in `files/exercise_images/<id>.<ext>`, relative path stored in `exercises.image_data`; GIFs supported (expo.gif.enabled)
 - **Travel:** `flights` table holds three kinds — `flight` / `hotel` / `event`; multi-traveler support via M2M table; hotels and events carry `address` for Google Maps deep link. Reminders: flights get an automatic 3h-before-departure one, but `reminder_at` (explicit ISO datetime, set in FlightForm for events) wins when present
 - **Documents:** Name + sorted images, attachments system for any entity
@@ -114,7 +116,7 @@ scripts/db-push.sh [in.db]                # Push DB back (force-stops the app)
 
 - UI strings are in Russian
 - Android: `com.uspevatel.app`; with `USPEVATEL_RELEASE_*` credentials release is production-signed and non-debuggable. Without them (personal devices) release falls back to debug-keystore signing and stays debuggable so `scripts/db-pull.sh`/`db-push.sh` (`run-as`) keep working. Plain `assembleDebug` does NOT embed the JS bundle (needs Metro) — ship `assembleRelease`.
-- DB migrations are incremental (v0→v50); real failures propagate (schema_version only advances on success), duplicate-column re-runs are ignored
+- DB migrations are incremental (v0→v51); real failures propagate (schema_version only advances on success), duplicate-column re-runs are ignored
 - `tsc --noEmit` is clean — keep it that way
 - Two phones run this app (owner + family member); data is per-device, no sync between them. DB changes via scripts must respect whichever phone is connected
 - Google Sheets sync is dead (removed v8.12); folder sync is disabled in current builds
