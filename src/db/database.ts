@@ -2,10 +2,14 @@ import * as SQLite from "expo-sqlite";
 import { seedExercises } from "./seed";
 import { FOOD_CATALOG } from "./foodCatalog";
 import {
+  DEFAULT_PRIMARY_POINTS,
+  DEFAULT_SECONDARY_POINTS,
   EXERCISE_MUSCLES,
   MUSCLES,
   PROFILES,
+  GROUP_CLASSES,
   PROFILE_PRIORITIES,
+  REMARK_ON_V52,
 } from "./muscleMap";
 import {
   clearLegacyStorage,
@@ -62,7 +66,7 @@ export async function closeDb(): Promise<void> {
   }
 }
 
-export const SCHEMA_VERSION = 51;
+export const SCHEMA_VERSION = 53;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -546,14 +550,14 @@ async function syncExerciseMuscles(db: SQLite.SQLiteDatabase): Promise<void> {
     if (!mapping) continue;
     if (marked.has(row.id)) continue;
     await db.runAsync(
-      'INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_code, role) VALUES (?, ?, ?)',
-      [row.id, mapping.primary, 'primary'],
+      'INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_code, role, points) VALUES (?, ?, ?, ?)',
+      [row.id, mapping.primary, 'primary', mapping.points?.[mapping.primary] ?? DEFAULT_PRIMARY_POINTS],
     );
     for (const secondary of mapping.secondary ?? []) {
       if (secondary === mapping.primary) continue;
       await db.runAsync(
-        'INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_code, role) VALUES (?, ?, ?)',
-        [row.id, secondary, 'secondary'],
+        'INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_code, role, points) VALUES (?, ?, ?, ?)',
+        [row.id, secondary, 'secondary', mapping.points?.[secondary] ?? DEFAULT_SECONDARY_POINTS],
       );
     }
   }
@@ -561,7 +565,8 @@ async function syncExerciseMuscles(db: SQLite.SQLiteDatabase): Promise<void> {
 
 const REQUIRED_LATEST_COLUMNS: Record<string, readonly string[]> = {
   tasks: ['image_data', 'goal_type'],
-  exercises: ['image_data', 'calories_per_rep', 'priority'],
+  exercises: ['image_data', 'calories_per_rep', 'priority', 'duration_based', 'met'],
+  workout_logs: ['minutes'],
   flights: ['kind', 'city', 'traveler_id', 'price', 'currency', 'flight_number', 'address'],
   checklist: ['list_id'],
   doctors: ['updated_at'],
@@ -573,7 +578,7 @@ const REQUIRED_LATEST_COLUMNS: Record<string, readonly string[]> = {
   recurring_payments: ['anchor_date'],
   telegram_inbox: ['update_id', 'item_index', 'status', 'last_error', 'processed_at'],
   muscles: ['code', 'name', 'short_name'],
-  exercise_muscles: ['exercise_id', 'muscle_code', 'role'],
+  exercise_muscles: ['exercise_id', 'muscle_code', 'role', 'points'],
   training_profiles: ['code', 'name'],
   profile_priorities: ['profile_code', 'muscle_code', 'priority'],
 };
@@ -1389,6 +1394,71 @@ async function initializeDb(): Promise<SQLite.SQLiteDatabase> {
         PRIMARY KEY (profile_code, muscle_code)
       );
     `);
+  }
+
+  if (currentVer < 52) {
+    // Points 1-5 per (exercise, muscle) pair. The role alone could only say
+    // "full set or half a set"; a hip thrust and a squat both list glutes, but
+    // the glutes bank very different amounts. Backfilled from the role so the
+    // weekly volume numbers do not move on upgrade: primary 5 = 1.0 set,
+    // secondary 3 = 0.5 — exactly the old PRIMARY_WEIGHT / SECONDARY_WEIGHT.
+    await alterIgnoringDuplicate(
+      'ALTER TABLE exercise_muscles ADD COLUMN points INTEGER NOT NULL DEFAULT 0;',
+    );
+    await db.runAsync(
+      `UPDATE exercise_muscles
+       SET points = CASE WHEN role = 'primary' THEN ? ELSE ? END
+       WHERE points IS NULL OR points <= 0`,
+      [DEFAULT_PRIMARY_POINTS, DEFAULT_SECONDARY_POINTS],
+    );
+    // Exercises whose roles or muscle list changed since v51: drop their rows
+    // so the syncExerciseMuscles call below rewrites them from the map. Points
+    // alone cannot express "core primary became erectors primary".
+    for (const name of REMARK_ON_V52) {
+      await db.runAsync(
+        'DELETE FROM exercise_muscles WHERE exercise_id IN (SELECT id FROM exercises WHERE name = ? OR TRIM(name) = ?)',
+        [name, name],
+      );
+    }
+    // Curated per-pair values from the name-keyed map. Safe to apply wholesale
+    // here and only here: the column was just created, so nothing can be a
+    // hand-made value yet. Later launches never touch a row again.
+    const markedExercises = await db.getAllAsync<{ id: number; name: string }>(
+      'SELECT id, name FROM exercises',
+    );
+    for (const exercise of markedExercises) {
+      const mapping = EXERCISE_MUSCLES[exercise.name] || EXERCISE_MUSCLES[exercise.name.trim()];
+      if (!mapping?.points) continue;
+      for (const [code, points] of Object.entries(mapping.points)) {
+        await db.runAsync(
+          'UPDATE exercise_muscles SET points = ? WHERE exercise_id = ? AND muscle_code = ?',
+          [points, exercise.id, code],
+        );
+      }
+    }
+  }
+
+  if (currentVer < 53) {
+    // Занятия (пилатес, растяжка, интервалка) меряются временем, а не
+    // повторами. Флаг на упражнении + минуты в логе; MET нужен потому, что
+    // физическая формула калорий считает поднятый вес, которого здесь нет.
+    await alterIgnoringDuplicate('ALTER TABLE exercises ADD COLUMN duration_based INTEGER NOT NULL DEFAULT 0;');
+    await alterIgnoringDuplicate('ALTER TABLE exercises ADD COLUMN met REAL NOT NULL DEFAULT 0;');
+    await alterIgnoringDuplicate('ALTER TABLE workout_logs ADD COLUMN minutes REAL NOT NULL DEFAULT 0;');
+    // Заводим сами занятия. По имени, чтобы повторный запуск ничего не удвоил
+    // и чтобы уже созданное вручную упражнение с таким именем не потерялось.
+    for (const cls of GROUP_CLASSES) {
+      await db.runAsync(
+        `INSERT INTO exercises (name, weight_type, tag, duration_based, met, is_preset)
+         SELECT ?, 0, ?, 1, ?, 0
+         WHERE NOT EXISTS (SELECT 1 FROM exercises WHERE name = ?)`,
+        [cls.name, cls.tag, cls.met, cls.name],
+      );
+      await db.runAsync(
+        'UPDATE exercises SET duration_based = 1, met = ? WHERE name = ? AND duration_based = 0',
+        [cls.met, cls.name],
+      );
+    }
   }
 
   if (currentVer === 0) {

@@ -63,6 +63,8 @@ describe('exercise -> muscle map', () => {
     const primaryCount = (code: MuscleCode) =>
       Object.values(EXERCISE_MUSCLES).filter((m) => m.primary === code).length;
     // These four had no tag of their own before, which is why the split happened.
+    // Становая тяга is counted under glutes, not hamstrings — the hip drive is
+    // what the lift is trained for. The fifth is the stretching class.
     expect(primaryCount('hamstrings')).toBe(5);
     expect(primaryCount('adductors')).toBe(3);
     expect(primaryCount('calves')).toBe(2);
@@ -72,10 +74,22 @@ describe('exercise -> muscle map', () => {
     expect(primaryCount('core')).toBeGreaterThan(15);
   });
 
-  it('marks every muscle as primary somewhere', () => {
+  // Groups nothing in the catalogue trains directly. They still earn points as
+  // assistants, and the strip still reports their weekly volume — but demanding
+  // a primary exercise for them would only invite a fake one.
+  const ASSIST_ONLY: MuscleCode[] = ['hip_flexors'];
+
+  it('marks every muscle as primary somewhere, except the assist-only ones', () => {
     for (const muscle of MUSCLES) {
       const used = Object.values(EXERCISE_MUSCLES).some((m) => m.primary === muscle.code);
-      expect(used).toBe(true);
+      expect(used).toBe(!ASSIST_ONLY.includes(muscle.code));
+    }
+  });
+
+  it('gives every assist-only muscle at least one exercise that pays it', () => {
+    for (const code of ASSIST_ONLY) {
+      const paid = Object.values(EXERCISE_MUSCLES).some((m) => (m.secondary ?? []).includes(code));
+      expect(paid).toBe(true);
     }
   });
 });

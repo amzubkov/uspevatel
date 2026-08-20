@@ -431,6 +431,44 @@ function NavBarToggle({ c }: { c: any }) {
   );
 }
 
+function PointsUnitToggle({ c }: { c: any }) {
+  const pointsUnit = useSettingsStore((s) => s.pointsUnit);
+  const setPointsUnit = useSettingsStore((s) => s.setPointsUnit);
+  return (
+    <>
+      <Text style={[styles.sectionTitle, { color: c.text, marginTop: 24 }]}>
+        Очки за тренировку
+      </Text>
+      <Text style={[styles.hint, { color: c.textSecondary }]}>
+        За подход — как считают объём в исследованиях: 5 и 30 повторов до отказа
+        растят мышцу примерно одинаково. За повтор — планка на 30 счётов даст
+        больше очков, чем присед 5×5 (10 повторов = 1 подход).
+      </Text>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        {([
+          { key: 'set' as const, label: 'За подход' },
+          { key: 'rep' as const, label: 'За повтор' },
+        ]).map((option) => (
+          <TouchableOpacity
+            key={option.key}
+            style={[styles.themeBtn, {
+              flex: 1,
+              backgroundColor: pointsUnit === option.key ? c.primary : c.card,
+              borderWidth: 1,
+              borderColor: c.border,
+            }]}
+            onPress={() => setPointsUnit(option.key)}
+          >
+            <Text style={{ fontSize: 15, fontWeight: '600', color: pointsUnit === option.key ? '#FFF' : c.text }}>
+              {option.label}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+    </>
+  );
+}
+
 export function SettingsScreen() {
   const navigation = useNavigation<any>();
   const contextCategories = useSettingsStore((s) => s.contextCategories);
@@ -720,6 +758,9 @@ export function SettingsScreen() {
 
       {/* Nav Bar Padding */}
       <NavBarToggle c={c} />
+
+      {/* Training points: per set or per rep */}
+      <PointsUnitToggle c={c} />
 
       {/* City for prodoctorov */}
       <CityField c={c} />

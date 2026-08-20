@@ -281,7 +281,7 @@ export function MetricsContent({ activePerson, persons }: { activePerson: string
     }
 
     return (
-      <View style={[s.card, { backgroundColor: c.card, borderColor: c.border }]}>
+      <View style={[s.cardCompact, { backgroundColor: c.card, borderColor: c.border }]}>
         <TouchableOpacity onPress={() => setExpandedMetric(isExpanded ? null : m.id)} onLongPress={() =>
           Alert.alert('Удалить', `"${m.name}" и все результаты?`, [
             { text: 'Отмена', style: 'cancel' },
@@ -304,8 +304,12 @@ export function MetricsContent({ activePerson, persons }: { activePerson: string
               return (
                 <View style={{ alignItems: 'flex-end' }}>
                   <Text style={{ fontSize: 18, fontWeight: '700', color: statusColor(latest.value, activeRefMin, activeRefMax, c) }}>{latest.value}</Text>
-                  <Text style={{ color: c.textSecondary, fontSize: 11 }}>{latest.date}</Text>
-                  <Text style={{ color: ageColor, fontSize: 10, fontWeight: '600' }}>{age} дн. назад</Text>
+                  {/* Дата и возраст в одну строку: на третью уходило ~13pt высоты
+                      в каждой из десятков карточек. */}
+                  <Text style={{ fontSize: 11 }} numberOfLines={1}>
+                    <Text style={{ color: c.textSecondary }}>{latest.date}</Text>
+                    <Text style={{ color: ageColor, fontWeight: '600' }}>{'  '}{age} дн.</Text>
+                  </Text>
                 </View>
               );
             })()}

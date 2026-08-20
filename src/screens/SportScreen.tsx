@@ -8,7 +8,10 @@ import { WorkoutPlanScreen } from './WorkoutPlanScreen';
 import { useSettingsStore } from '../store/settingsStore';
 import { colors } from '../utils/theme';
 import { parseLocalDate, shiftDateStr, todayStr, WEEKDAYS_SUN_LOWER } from '../utils/date';
-import { calcDailyEntryKcal as utilCalcCalories, calcDailyEntriesKcal as utilCalcCaloriesForEntries, exerciseKcal, getBodyWeightAt } from '../utils/calories';
+import { calcDailyEntryKcal as utilCalcCalories, calcDailyEntriesKcal as utilCalcCaloriesForEntries, getBodyWeightAt, logKcal } from '../utils/calories';
+import { pointsSummary } from '../utils/points';
+import { DAILY_COUNTER_LABELS } from '../db/muscleMap';
+import { AiKcalEstimate, estimateDayKcal, getSavedKcalEstimate } from '../services/aiSportService';
 import {
   DailyType,
   ParsedLine,
@@ -207,7 +210,7 @@ const DAILY_MODES = [...DAILY_MODES_ROW1, ...DAILY_MODES_ROW2];
 function DailyTab() {
   const theme = useSettingsStore((s) => s.theme);
   const c = colors[theme];
-  const [mode, setMode] = useState<'pullups' | 'abs' | 'triceps' | 'squats' | 'football' | 'run' | 'bike' | 'swim' | 'water'>('run');
+  const [mode, setMode] = useState<SportEntry['type']>('run');
   const current = DAILY_MODES.find((m) => m.key === mode)!;
 
   return (
@@ -458,7 +461,7 @@ function WorkoutTab() {
     let cal = 0;
     for (const l of todayLogs) {
       const ex = exercises.find((e) => e.id === l.exerciseId);
-      if (ex) cal += exerciseKcal(ex, l.reps * l.setNum, lastWeight, l.weight);
+      if (ex) cal += logKcal(ex, l, lastWeight);
     }
     return Math.round(cal);
   }, [exLogs, exercises, today, lastWeight]);
@@ -501,7 +504,7 @@ function WorkoutTab() {
       let exCal = 0;
       for (const l of dayLogs) {
         const ex = exercises.find((e) => e.id === l.exerciseId);
-        if (ex) exCal += exerciseKcal(ex, l.reps * l.setNum, dayWeight, l.weight);
+        if (ex) exCal += logKcal(ex, l, dayWeight);
       }
       const cal = Math.round(exCal + calcCaloriesForEntries(dayDaily, dayWeight));
       return { date: ds, exerciseCount, sets, volume, cal, logs: dayLogs, daily: dayDaily };
@@ -927,6 +930,10 @@ function WorkoutTab() {
   );
 }
 
+// Points get their own colour so they never read as calories (orange) or as a
+// plain primary-tinted counter.
+const POINTS_COLOR = '#8E7CFF';
+
 // ─── Stats tab ───
 function StatsTab() {
   const theme = useSettingsStore((s) => s.theme);
@@ -936,8 +943,33 @@ function StatsTab() {
   const removeEntry = useSportStore((s) => s.removeEntry);
   const exLogs = useExerciseStore((s) => s.logs);
   const exercises = useExerciseStore((s) => s.exercises);
+  const muscles = useExerciseStore((s) => s.muscles);
+  const pointsUnit = useSettingsStore((s) => s.pointsUnit);
   const today = useTodayStr();
   const [expandedDay, setExpandedDay] = useState<string | null>(null);
+  // AI second opinion on today's burn. Loaded from storage, recomputed only on
+  // an explicit tap — it is a paid round-trip, not something to run on render.
+  const [aiKcal, setAiKcal] = useState<AiKcalEstimate | null>(null);
+  const [aiKcalLoading, setAiKcalLoading] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    getSavedKcalEstimate(today)
+      .then((saved) => { if (alive) setAiKcal(saved); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [today]);
+
+  const runAiKcal = async () => {
+    setAiKcalLoading(true);
+    try {
+      setAiKcal(await estimateDayKcal(today));
+    } catch (error: any) {
+      Alert.alert('Не удалось посчитать', String(error?.message || error));
+    } finally {
+      setAiKcalLoading(false);
+    }
+  };
 
   // Последний записанный вес (по умолчанию 80 кг)
   const lastWeight = useMemo(() => {
@@ -959,7 +991,7 @@ function StatsTab() {
     let cal = 0;
     for (const l of dayLogs) {
       const ex = exercises.find((e) => e.id === l.exerciseId);
-      if (ex) cal += exerciseKcal(ex, l.reps * l.setNum, dayWeight, l.weight);
+      if (ex) cal += logKcal(ex, l, dayWeight);
     }
     return Math.round(cal);
   };
@@ -993,6 +1025,40 @@ function StatsTab() {
   const weekBikeKm = last7.reduce((s, d) => s + d.bikeKm, 0);
   const weekCal = last7.reduce((s, d) => s + d.cal, 0);
 
+  // Training points: what the logged sets paid each muscle. Calories say how
+  // much was burned, points say what was actually trained — a 40-minute walk
+  // scores calories and zero points.
+  const weekStart = useMemo(() => shiftDateStr(today, -6), [today]);
+  const todayPoints = useMemo(
+    () => pointsSummary({ exercises, logs: exLogs, counters: entries, from: today, to: today, unit: pointsUnit }),
+    [exercises, exLogs, entries, today, pointsUnit],
+  );
+  const weekPoints = useMemo(
+    () => pointsSummary({ exercises, logs: exLogs, counters: entries, from: weekStart, to: today, unit: pointsUnit }),
+    [exercises, exLogs, entries, weekStart, today, pointsUnit],
+  );
+  const weekPointsByMuscle = useMemo(
+    () => muscles
+      .map((m) => ({ name: m.name, points: weekPoints.byMuscle.get(m.code) ?? 0 }))
+      .filter((m) => m.points > 0)
+      .sort((a, b) => b.points - a.points),
+    [muscles, weekPoints],
+  );
+  const weekTopExercises = useMemo(
+    () => [
+      ...Array.from(weekPoints.byExercise.entries())
+        .map(([id, points]) => ({ name: exercises.find((e) => e.id === id)?.name ?? '—', points })),
+      // Counters sit next to gym exercises here — for "what earned me points"
+      // it makes no difference which screen the reps were tapped on.
+      ...Array.from(weekPoints.byCounter.entries())
+        .map(([type, points]) => ({ name: `${DAILY_COUNTER_LABELS[type] ?? type} 🔥`, points })),
+    ]
+      .sort((a, b) => b.points - a.points)
+      .slice(0, 8),
+    [weekPoints, exercises],
+  );
+  const maxMusclePoints = weekPointsByMuscle[0]?.points ?? 0;
+
   return (
     <ScrollView style={[styles.container, { backgroundColor: c.background }]} contentContainerStyle={{ padding: 12 }}>
       <Text style={[styles.statsHeader, { color: c.text }]}>Сегодня</Text>
@@ -1021,11 +1087,52 @@ function StatsTab() {
           <Text style={[styles.statNum, { color: c.primary }]}>{todayExCal}</Text>
           <Text style={[styles.statLabel, { color: c.textSecondary }]}>упр. kcal</Text>
         </View>
+        <View style={[styles.statCard, { backgroundColor: c.card, borderColor: c.border }]}>
+          <Text style={[styles.statNum, { color: POINTS_COLOR }]}>{todayPoints.total}</Text>
+          <Text style={[styles.statLabel, { color: c.textSecondary }]}>очки</Text>
+        </View>
       </View>
       <View style={[styles.calCard, { backgroundColor: c.card, borderColor: c.border }]}>
         <Text style={[styles.statNum, { color: '#FF6B35' }]}>{todayCal}</Text>
         <Text style={[styles.statLabel, { color: c.textSecondary }]}> kcal (~{lastWeight} кг)</Text>
       </View>
+
+      {/* AI second opinion: the formula counts bar mechanics, the model reads
+          the whole session. Both are shown — neither overwrites the other. */}
+      <TouchableOpacity
+        style={[styles.aiKcalBtn, { borderColor: c.border, opacity: aiKcalLoading ? 0.6 : 1 }]}
+        onPress={runAiKcal}
+        disabled={aiKcalLoading}
+      >
+        <Text style={{ color: c.primary, fontSize: 13, fontWeight: '700' }}>
+          {aiKcalLoading ? '🤖 Считаю…' : aiKcal ? '🤖 Пересчитать калории ИИ' : '🤖 Посчитать калории ИИ'}
+        </Text>
+      </TouchableOpacity>
+
+      {aiKcal && (
+        <View style={[styles.pointsBlock, { backgroundColor: c.card, borderColor: c.border, marginTop: 8 }]}>
+          <View style={styles.pointsRow}>
+            <Text style={{ color: c.text, fontSize: 15, fontWeight: '800', flex: 1 }}>
+              ИИ: {aiKcal.total} ккал
+            </Text>
+            <Text style={{ color: c.textSecondary, fontSize: 12 }}>
+              формула {aiKcal.formulaTotal} · {aiKcal.total >= aiKcal.formulaTotal ? '+' : ''}{aiKcal.total - aiKcal.formulaTotal}
+            </Text>
+          </View>
+          {aiKcal.items.map((item, i) => (
+            <View key={`${item.name}-${i}`} style={styles.pointsRow}>
+              <Text style={{ color: c.text, fontSize: 13, flex: 1 }} numberOfLines={1}>{item.name}</Text>
+              <Text style={{ color: '#FF6B35', fontSize: 13, fontWeight: '700' }}>{item.kcal}</Text>
+            </View>
+          ))}
+          {aiKcal.note ? (
+            <Text style={{ color: c.textSecondary, fontSize: 12, lineHeight: 17, paddingVertical: 4 }}>{aiKcal.note}</Text>
+          ) : null}
+          <Text style={{ color: c.textSecondary, fontSize: 10 }}>
+            {aiKcal.model} · {aiKcal.at.slice(0, 16).replace('T', ' ')}
+          </Text>
+        </View>
+      )}
 
       <Text style={[styles.statsHeader, { color: c.text, marginTop: 16 }]}>За неделю</Text>
       <View style={styles.statsRow}>
@@ -1053,11 +1160,47 @@ function StatsTab() {
           <Text style={[styles.statNum, { color: c.primary }]}>{last7.reduce((s, d) => s + exCalForDate(d.date), 0)}</Text>
           <Text style={[styles.statLabel, { color: c.textSecondary }]}>упр. kcal</Text>
         </View>
+        <View style={[styles.statCard, { backgroundColor: c.card, borderColor: c.border }]}>
+          <Text style={[styles.statNum, { color: POINTS_COLOR }]}>{weekPoints.total}</Text>
+          <Text style={[styles.statLabel, { color: c.textSecondary }]}>очки</Text>
+        </View>
       </View>
       <View style={[styles.calCard, { backgroundColor: c.card, borderColor: c.border }]}>
         <Text style={[styles.statNum, { color: '#FF6B35' }]}>{weekCal}</Text>
         <Text style={[styles.statLabel, { color: c.textSecondary }]}> kcal за неделю</Text>
       </View>
+
+      {weekPointsByMuscle.length > 0 && (
+        <>
+          <Text style={[styles.statsHeader, { color: c.text, marginTop: 16 }]}>
+            Очки по мышцам за 7 дней {pointsUnit === 'rep' ? '(за повтор)' : '(за подход)'}
+          </Text>
+          <View style={[styles.pointsBlock, { backgroundColor: c.card, borderColor: c.border }]}>
+            {weekPointsByMuscle.map((m) => (
+              <View key={m.name} style={styles.pointsRow}>
+                <Text style={[styles.pointsName, { color: c.text }]} numberOfLines={1}>{m.name}</Text>
+                <View style={styles.pointsBarTrack}>
+                  <View style={[styles.pointsBarFill, {
+                    backgroundColor: POINTS_COLOR,
+                    width: `${maxMusclePoints > 0 ? Math.max(4, (m.points / maxMusclePoints) * 100) : 0}%`,
+                  }]} />
+                </View>
+                <Text style={[styles.pointsValue, { color: POINTS_COLOR }]}>{m.points}</Text>
+              </View>
+            ))}
+          </View>
+
+          <Text style={[styles.statsHeader, { color: c.text, marginTop: 16 }]}>Больше всего очков дали</Text>
+          <View style={[styles.pointsBlock, { backgroundColor: c.card, borderColor: c.border }]}>
+            {weekTopExercises.map((e) => (
+              <View key={e.name} style={styles.pointsRow}>
+                <Text style={[styles.pointsName, { color: c.text, flex: 1 }]} numberOfLines={1}>{e.name}</Text>
+                <Text style={[styles.pointsValue, { color: POINTS_COLOR }]}>{e.points}</Text>
+              </View>
+            ))}
+          </View>
+        </>
+      )}
 
       <Text style={[styles.statsHeader, { color: c.text, marginTop: 16 }]}>Последние 7 дней</Text>
       {last7.map((day) => (
@@ -1072,6 +1215,9 @@ function StatsTab() {
             <Text style={[styles.dayVal, { color: c.primary }]}>{day.triceps} тр.</Text>
             {day.bikeKm > 0 && <Text style={[styles.dayVal, { color: c.primary }]}>🚴{day.bikeKm}</Text>}
             {day.cal > 0 && <Text style={[styles.dayVal, { color: '#FF6B35', width: 50 }]}>{day.cal}</Text>}
+            {(weekPoints.byDate.get(day.date) ?? 0) > 0 && (
+              <Text style={[styles.dayVal, { color: POINTS_COLOR }]}>{weekPoints.byDate.get(day.date)}о</Text>
+            )}
             <Text style={{ color: c.textSecondary, fontSize: 12 }}>{expandedDay === day.date ? '▲' : '▼'}</Text>
           </TouchableOpacity>
           {expandedDay === day.date && day.entries.length > 0 && (
@@ -1184,6 +1330,13 @@ const styles = StyleSheet.create({
   calCard: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 8, paddingVertical: 10, borderRadius: 10, borderWidth: 1 },
   statNum: { fontSize: 28, fontWeight: '800' },
   statLabel: { fontSize: 11, marginTop: 2 },
+  aiKcalBtn: { marginTop: 8, paddingVertical: 9, borderRadius: 10, borderWidth: 1, borderStyle: 'dashed', alignItems: 'center' },
+  pointsBlock: { borderRadius: 10, borderWidth: 1, paddingVertical: 6, paddingHorizontal: 10 },
+  pointsRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
+  pointsName: { fontSize: 13, width: 108 },
+  pointsBarTrack: { flex: 1, height: 6, borderRadius: 3, backgroundColor: 'rgba(128,128,128,0.2)', overflow: 'hidden' },
+  pointsBarFill: { height: 6, borderRadius: 3 },
+  pointsValue: { fontSize: 13, fontWeight: '800', width: 42, textAlign: 'right' },
   dayRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, paddingHorizontal: 4, borderBottomWidth: 0.5 },
   dayDate: { fontSize: 14, flex: 1 },
   dayVal: { fontSize: 14, fontWeight: '600', width: 60, textAlign: 'right' },

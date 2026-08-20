@@ -422,9 +422,13 @@ export function MoneyScreen() {
 
   // ── Account form ──
   if (showAccountForm) {
+    // Название с autoFocus поднимает клавиатуру сразу, и без KeyboardAvoidingView
+    // она накрывает кнопку «Добавить» — счёт становится нечем сохранить.
+    // keyboardShouldPersistTaps: иначе первый тап по кнопке лишь гасит
+    // клавиатуру. Ровно так же сделана форма транзакции ниже.
     return (
-      <View style={[st.container, { backgroundColor: c.background }]}>
-        <ScrollView contentContainerStyle={{ padding: 16 }}>
+      <KeyboardAvoidingView style={[st.container, { backgroundColor: c.background }]} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <ScrollView contentContainerStyle={{ padding: 16 }} keyboardShouldPersistTaps="handled">
           <Text style={[st.formTitle, { color: c.text }]}>{editingAccountId ? 'Редактировать счёт' : 'Новый счёт'}</Text>
           <Text style={[st.label, { color: c.textSecondary }]}>Название</Text>
           <TextInput style={[st.input, { color: c.text, backgroundColor: c.card, borderColor: c.border }]}
@@ -476,7 +480,7 @@ export function MoneyScreen() {
             </TouchableOpacity>
           </View>
         </ScrollView>
-      </View>
+      </KeyboardAvoidingView>
     );
   }
 

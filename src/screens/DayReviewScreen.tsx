@@ -1,5 +1,5 @@
 import { parseLocalDate, todayStr, shiftDateStr, WEEKDAYS_SUN_LOWER } from '../utils/date';
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { View, Text, TextInput, TouchableOpacity, ScrollView, FlatList, StyleSheet, Alert } from 'react-native';
 import { useSettingsStore } from '../store/settingsStore';
 import { useDailyLogStore } from '../store/dailyLogStore';
@@ -10,13 +10,20 @@ import { useNutritionStore } from '../store/nutritionStore';
 import { useNutritionGoalStore } from '../store/nutritionGoalStore';
 import { sumNutrition } from '../utils/nutrition';
 import { colors } from '../utils/theme';
-import { exerciseKcal, calcDailyEntriesKcal, getBodyWeightAt } from '../utils/calories';
+import { calcDailyEntriesKcal, getBodyWeightAt, logKcal } from '../utils/calories';
+import { dayPoints } from '../utils/points';
 import { useNavigation } from '@react-navigation/native';
 import { VoiceInputButton } from '../components/VoiceInputButton';
 import { PolishTextButton } from '../components/PolishTextButton';
 
 const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
 const WEEKDAYS = WEEKDAYS_SUN_LOWER;
+
+// Notes block: an explicit line height is what lets the collapsed box clip at a
+// whole number of lines and lets the editor match its height exactly.
+const NOTES_FONT_SIZE = 13;
+const NOTES_LINE_HEIGHT = 18;
+const NOTES_COLLAPSED_LINES = 3;
 function fmtDate(d: string): string {
   const [y, m, day] = d.split('-').map(Number);
   return `${day} ${MONTHS[m - 1]}`;
@@ -58,6 +65,7 @@ function ChipPicker({ values, value, onChange, color, suffix }: { values: number
 export function DayReviewScreen() {
   const navigation = useNavigation<any>();
   const theme = useSettingsStore((s) => s.theme);
+  const pointsUnit = useSettingsStore((s) => s.pointsUnit);
   const c = colors[theme];
   const { logs, saveLog, getLog } = useDailyLogStore();
   const sportEntries = useSportStore((s) => s.entries);
@@ -66,6 +74,7 @@ export function DayReviewScreen() {
   const [date, setDate] = useState(todayStr());
   const [showHistory, setShowHistory] = useState(false);
 
+  // Header height and title size come from the navigator's screenOptions.
   useEffect(() => {
     navigation.setOptions({
       headerRight: () => (
@@ -83,9 +92,17 @@ export function DayReviewScreen() {
   const [sportFootball, setSportFootball] = useState('');
   const [sportRun, setSportRun] = useState('');
   const [notes, setNotes] = useState('');
+  // Notes read/edit split: a live TextInput keeps its scroll at the caret, so a
+  // long note only ever showed its tail. Reading is a plain <Text>, which
+  // always starts at the first line.
+  const [notesEditing, setNotesEditing] = useState(false);
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [notesOverflows, setNotesOverflows] = useState(false);
 
   // Load existing data when date changes
   useEffect(() => {
+    setNotesEditing(false);
+    setNotesExpanded(false);
     const log = getLog(date);
     if (log) {
       setSleepHours(log.sleepHours ? String(log.sleepHours) : '');
@@ -144,11 +161,18 @@ export function DayReviewScreen() {
       g.sets++;
       g.totalReps += log.reps;
       if (log.weight > g.maxWeight) g.maxWeight = log.weight;
-      g.calories += exerciseKcal(ex, log.reps, bodyWeight, log.weight);
+      g.calories += logKcal(ex, { ...log, setNum: 1 }, bodyWeight);
       grouped.set(log.exerciseId, g);
     }
     return [...grouped.values()];
   }, [workoutLogs, exercises, date, bodyWeight]);
+
+  // Training points for the day — what the sets paid the muscles, as opposed to
+  // kcal, which a walk also earns.
+  const dayPointsTotal = useMemo(
+    () => dayPoints({ exercises, logs: workoutLogs, counters: sportEntries, date, unit: pointsUnit }),
+    [exercises, workoutLogs, sportEntries, date, pointsUnit],
+  );
 
   // Total day kcal: gym + daily counters (pullups/abs/squats/run/bike/football/swim)
   const dayCalories = useMemo(() => {
@@ -185,15 +209,38 @@ export function DayReviewScreen() {
     return { dayGoalsTotal, dayGoalsDone, weekGoalsTotal, weekGoalsDone, tasksDone };
   }, [allTasks, date]);
 
+  const buildLogPayload = (overrides?: { notes?: string }) => ({
+    sleepHours: sleepHours ? parseFloat(sleepHours.replace(',', '.')) : undefined,
+    sleepQuality, motivation, dayRating,
+    sportFootball: parseInt(sportFootball) || 0,
+    sportRun: parseInt(sportRun) || 0,
+    notes,
+    ...overrides,
+  });
+
   const handleSave = async () => {
-    await saveLog(date, {
-      sleepHours: sleepHours ? parseFloat(sleepHours.replace(',', '.')) : undefined,
-      sleepQuality, motivation, dayRating,
-      sportFootball: parseInt(sportFootball) || 0,
-      sportRun: parseInt(sportRun) || 0,
-      notes,
-    });
+    await saveLog(date, buildLogPayload());
     Alert.alert('Сохранено');
+  };
+
+  // Notes persist as soon as the editor closes. Dictation and the polish button
+  // used to live in state only, so leaving the screen without pressing
+  // "Сохранить" threw the text away.
+  const commitNotes = async (next: string) => {
+    setNotes(next);
+    await saveLog(date, buildLogPayload({ notes: next }));
+  };
+
+  // Tapping "Готово" blurs the input first, so both handlers fire for one
+  // gesture. The ref settles it in the same tick — a state guard would not,
+  // both callbacks close over the same pre-update render.
+  const notesClosing = useRef(false);
+  const finishNotesEdit = () => {
+    if (notesClosing.current) return;
+    notesClosing.current = true;
+    setNotesEditing(false);
+    setNotesExpanded(false);
+    void commitNotes(notes).finally(() => { notesClosing.current = false; });
   };
 
   const changeDate = (offset: number) => {
@@ -213,17 +260,54 @@ export function DayReviewScreen() {
         <TouchableOpacity onPress={() => changeDate(1)}><Text style={[s.dateArrow, { color: c.primary }]}>{'>'}</Text></TouchableOpacity>
       </View>
 
-      {/* Notes */}
+      {/* Notes: read as text, tap to edit */}
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8 }}>
-        <TextInput
-          style={[s.notesInput, { color: c.text, backgroundColor: c.card, borderColor: c.border, flex: 1 }]}
-          value={notes} onChangeText={setNotes}
-          placeholder="Заметки к дню..." placeholderTextColor={c.textSecondary}
-          multiline numberOfLines={2}
-        />
+        {notesEditing ? (
+          <TextInput
+            style={[s.notesInput, { color: c.text, backgroundColor: c.card, borderColor: c.border, flex: 1 }]}
+            value={notes} onChangeText={setNotes}
+            placeholder="Заметки к дню..." placeholderTextColor={c.textSecondary}
+            multiline numberOfLines={3}
+            autoFocus
+            onBlur={finishNotesEdit}
+          />
+        ) : (
+          // "Ещё" is a sibling of the tap-to-edit area, not a child: a nested
+          // pressable Text inside a Touchable can fire both handlers on Android,
+          // which would expand the note and open the editor in one tap.
+          <View style={[s.notesReadBox, { backgroundColor: c.card, borderColor: c.border, flex: 1 }]}>
+            <TouchableOpacity activeOpacity={0.7} onPress={() => setNotesEditing(true)}>
+              {notes.trim() ? (
+                // No numberOfLines on purpose: on Android it makes onTextLayout
+                // report the clipped lines, so overflow becomes undetectable.
+                // maxHeight does the clipping instead.
+                <View style={notesExpanded ? undefined : s.notesClamp}>
+                  <Text
+                    style={[s.notesText, { color: c.text }]}
+                    onTextLayout={(e) => setNotesOverflows(e.nativeEvent.lines.length > NOTES_COLLAPSED_LINES)}
+                  >
+                    {notes}
+                  </Text>
+                </View>
+              ) : (
+                <Text style={[s.notesText, { color: c.textSecondary }]}>Заметки к дню...</Text>
+              )}
+            </TouchableOpacity>
+            {notesOverflows && notes.trim() ? (
+              <TouchableOpacity onPress={() => setNotesExpanded((v) => !v)} hitSlop={{ top: 6, bottom: 6, left: 12, right: 12 }}>
+                <Text style={[s.notesMore, { color: c.primary }]}>{notesExpanded ? 'Свернуть' : 'Ещё'}</Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        )}
         <View style={{ paddingTop: 10, gap: 10, alignItems: 'center' }}>
-          <VoiceInputButton onText={(text) => setNotes((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text))} />
-          <PolishTextButton text={notes} onText={setNotes} />
+          <VoiceInputButton onText={(text) => commitNotes(notes.trim() ? `${notes.trim()} ${text}` : text)} />
+          <PolishTextButton text={notes} onText={commitNotes} />
+          {notesEditing && (
+            <Text style={[s.notesMore, { color: c.primary }]} onPress={finishNotesEdit} suppressHighlighting>
+              Готово
+            </Text>
+          )}
         </View>
       </View>
 
@@ -255,9 +339,14 @@ export function DayReviewScreen() {
         <TouchableOpacity activeOpacity={0.7} onPress={() => navigation.navigate('Sport')} style={[s.section, { backgroundColor: c.card, borderColor: c.border }]}>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text style={[s.sectionTitle, { color: c.textSecondary }]}>Спорт ›</Text>
-            {dayCalories > 0 && (
-              <Text style={{ color: '#F59E0B', fontSize: 12, fontWeight: '600' }}>🔥 {dayCalories} ккал · {bodyWeight}кг</Text>
-            )}
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              {dayPointsTotal > 0 && (
+                <Text style={{ color: '#8E7CFF', fontSize: 12, fontWeight: '700' }}>⭐ {dayPointsTotal} очк.</Text>
+              )}
+              {dayCalories > 0 && (
+                <Text style={{ color: '#F59E0B', fontSize: 12, fontWeight: '600' }}>🔥 {dayCalories} ккал · {bodyWeight}кг</Text>
+              )}
+            </View>
           </View>
           {/* Daily counters */}
           {(sportData.pullups > 0 || sportData.abs > 0 || sportData.triceps > 0 || sportData.squats > 0) && (
@@ -398,7 +487,11 @@ const s = StyleSheet.create({
   sportAutoRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
   sportChip: { fontSize: 13, fontWeight: '600' },
   sportInputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  notesInput: { borderWidth: 1, borderRadius: 10, padding: 10, fontSize: 14, minHeight: 50, textAlignVertical: 'top', marginBottom: 8 },
+  notesInput: { borderWidth: 1, borderRadius: 10, padding: 10, fontSize: NOTES_FONT_SIZE, lineHeight: NOTES_LINE_HEIGHT, minHeight: NOTES_LINE_HEIGHT * NOTES_COLLAPSED_LINES + 20, textAlignVertical: 'top', marginBottom: 8 },
+  notesReadBox: { borderWidth: 1, borderRadius: 10, padding: 10, minHeight: NOTES_LINE_HEIGHT * NOTES_COLLAPSED_LINES + 20, marginBottom: 8 },
+  notesText: { fontSize: NOTES_FONT_SIZE, lineHeight: NOTES_LINE_HEIGHT },
+  notesClamp: { maxHeight: NOTES_LINE_HEIGHT * NOTES_COLLAPSED_LINES, overflow: 'hidden' },
+  notesMore: { fontSize: 12, fontWeight: '700', paddingTop: 4 },
   saveBtn: { borderRadius: 10, paddingVertical: 12, alignItems: 'center', marginBottom: 8 },
   historyRow: { paddingVertical: 8, borderBottomWidth: 0.5 },
   empty: { paddingVertical: 24, alignItems: 'center' },

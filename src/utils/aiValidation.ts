@@ -37,3 +37,47 @@ export function normalizeWorkoutPlan(raw: unknown, validExerciseIds: ReadonlySet
   const summary = typeof value.summary === 'string' ? value.summary.trim().slice(0, 2000) : '';
   return { summary, items };
 }
+
+export interface ValidKcalItem {
+  name: string;
+  kcal: number;
+}
+
+export interface ValidKcalEstimate {
+  total: number;
+  items: ValidKcalItem[];
+  note: string;
+}
+
+/** A number the model may have sent as "около 420", "420,7" or 420.7. */
+function toKcal(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : parseFloat(String(value ?? '').replace(',', '.'));
+  if (!Number.isFinite(parsed) || parsed < 0) return 0;
+  return Math.round(Math.min(20000, parsed));
+}
+
+/**
+ * Normalize a day-calorie estimate. Models answer with Russian keys about as
+ * often as the schema ones, and routinely give a per-item breakdown whose sum
+ * contradicts their own total — when the two disagree materially, the
+ * breakdown wins, because that is the part they actually reasoned through.
+ */
+export function normalizeKcalEstimate(raw: unknown): ValidKcalEstimate {
+  const value = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
+  const rawItems = value.items || value['упражнения'] || value['позиции'] || [];
+  const items: ValidKcalItem[] = (Array.isArray(rawItems) ? rawItems : [])
+    .map((it: any) => ({
+      name: String(it?.name || it?.['название'] || it?.['упражнение'] || '').trim().slice(0, 120),
+      kcal: toKcal(it?.kcal ?? it?.['ккал'] ?? it?.['калории']),
+    }))
+    .filter((it) => it.name)
+    .slice(0, 40);
+
+  const itemsSum = items.reduce((sum, it) => sum + it.kcal, 0);
+  const stated = toKcal(value.total ?? value['итого'] ?? value['всего']);
+  const disagrees = itemsSum > 0 && Math.abs(itemsSum - stated) > Math.max(50, stated * 0.2);
+  const total = disagrees ? itemsSum : stated || itemsSum;
+
+  const note = String(value.note || value['примечание'] || value['комментарий'] || '').trim().slice(0, 1000);
+  return { total, items, note };
+}

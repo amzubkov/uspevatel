@@ -10,7 +10,8 @@ import { ActivityIndicator } from 'react-native';
 import { useSettingsStore } from '../store/settingsStore';
 import { colors } from '../utils/theme';
 import { muscleStats, overdueLevel, plannedSetsByMuscle, VolumeState } from '../utils/muscleVolume';
-import { MuscleCode } from '../db/muscleMap';
+import { MuscleCode, POINTS_MAX } from '../db/muscleMap';
+import { muscleContributions } from '../utils/points';
 
 const WEEKDAYS = WEEKDAYS_SUN;
 const shiftDate = shiftDateStr;
@@ -296,21 +297,34 @@ export function WorkoutPlanScreen() {
     const plannedIds = pickerTargetDay != null
       ? new Set(editDayExs.map((e) => e.id))
       : new Set(dayPlan.map((p) => p.exerciseId));
-    // Score = how much the muscle matters in this style × how good the exercise
-    // is for it, nudged by the week: nothing yet pulls up, over the target band
-    // pushes down. Without the penalty only volume could ever grow.
+    // Score = how much every muscle the exercise pays matters in this style,
+    // weighted by the points that muscle actually banks, nudged by the week:
+    // nothing yet pulls up, over the target band pushes down. Summing over all
+    // muscles is what makes a compound outrank an isolation of the same ★.
     const score = (e: Exercise) => {
-      const muscle = e.primaryMuscle;
-      const groupPriority = muscle ? activePriorities[muscle] ?? 5 : 4;
-      const overdue = muscle && overdueMuscles.has(muscle) ? 2 : 0;
-      const volume = muscle ? volumeByMuscle.get(muscle) : undefined;
-      const weekly = volume === 'zero' ? 2 : volume === 'under' ? 1 : volume === 'over' ? -3 : 0;
-      return groupPriority * ((e.priority ?? 5) / 10) + overdue + weekly;
+      const rows = muscleContributions(e);
+      if (!rows.length) return 4 * ((e.priority ?? 5) / 10);
+      let value = 0;
+      let overdue = 0;
+      let weekly = 0;
+      for (const row of rows) {
+        const share = row.points / POINTS_MAX;
+        value += (activePriorities[row.code] ?? 5) * share;
+        if (overdueMuscles.has(row.code)) overdue = Math.max(overdue, 2 * share);
+        const volume = volumeByMuscle.get(row.code);
+        const bump = volume === 'zero' ? 2 : volume === 'under' ? 1 : volume === 'over' ? -3 : 0;
+        weekly += bump * share;
+      }
+      // ★ still separates two exercises that cover the same muscles.
+      return value * ((e.priority ?? 5) / 10) + overdue + weekly;
     };
     return exercises
       .filter((e) => {
         if (plannedIds.has(e.id)) return false;
-        if (pickerMuscle && e.primaryMuscle !== pickerMuscle) return false;
+        // A muscle filter keeps assisting work too — a chin-up is a real biceps
+        // option — but the score still floats the direct exercises to the top.
+        if (pickerMuscle && e.primaryMuscle !== pickerMuscle
+          && !(e.secondaryMuscles ?? []).includes(pickerMuscle)) return false;
         const tags = splitTags(e.tag);
         if (pickerTag && !tags.includes(pickerTag)) return false;
         if (q && !e.name.toLowerCase().includes(q) && !tags.some((t) => t.toLowerCase().includes(q))) return false;

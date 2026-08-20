@@ -16,7 +16,7 @@ import {
   timestampForEditedDate,
 } from '../moneyLogic';
 import { nextAnchoredDueDate, nextDueDate, nextFutureDueDate, recurrenceOccurrence } from '../recurrence';
-import { normalizeWorkoutPlan } from '../aiValidation';
+import { normalizeKcalEstimate, normalizeWorkoutPlan } from '../aiValidation';
 import { safeFileExtension } from '../files';
 
 describe('local calendar logic', () => {
@@ -132,6 +132,55 @@ describe('AI runtime validation', () => {
       summary: 'План',
       items: [{ exerciseId: 1, sets: 3, reps: 8, weight: 70, reason: 'База' }],
     });
+  });
+});
+
+describe('normalizeKcalEstimate', () => {
+  it('reads the schema keys and rounds a fractional estimate', () => {
+    expect(normalizeKcalEstimate({
+      total: 412.6,
+      items: [{ name: 'Присед', kcal: 210 }, { name: 'Жим', kcal: 200 }],
+      note: 'Оценка по тоннажу',
+    })).toEqual({
+      total: 413,
+      items: [{ name: 'Присед', kcal: 210 }, { name: 'Жим', kcal: 200 }],
+      note: 'Оценка по тоннажу',
+    });
+  });
+
+  it('reads the Russian keys models fall back to', () => {
+    const estimate = normalizeKcalEstimate({
+      'итого': 'около 300',
+      'упражнения': [{ 'название': 'Бег', 'ккал': '150,5' }, { 'упражнение': 'Планка', 'калории': 150 }],
+      'примечание': 'Мало данных',
+    });
+    expect(estimate.items).toEqual([{ name: 'Бег', kcal: 151 }, { name: 'Планка', kcal: 150 }]);
+    expect(estimate.note).toBe('Мало данных');
+    // "около 300" is not a number — the breakdown carries the answer.
+    expect(estimate.total).toBe(301);
+  });
+
+  it('prefers the breakdown when the stated total contradicts it', () => {
+    expect(normalizeKcalEstimate({
+      total: 1500,
+      items: [{ name: 'Присед', kcal: 200 }, { name: 'Тяга', kcal: 180 }],
+    }).total).toBe(380);
+  });
+
+  it('keeps the stated total when the breakdown is only slightly off', () => {
+    // Rounding noise, not disagreement — 390 vs 380 is inside the 20% band.
+    expect(normalizeKcalEstimate({
+      total: 390,
+      items: [{ name: 'Присед', kcal: 200 }, { name: 'Тяга', kcal: 180 }],
+    }).total).toBe(390);
+  });
+
+  it('survives junk instead of an object', () => {
+    expect(normalizeKcalEstimate(null)).toEqual({ total: 0, items: [], note: '' });
+    expect(normalizeKcalEstimate('нет данных')).toEqual({ total: 0, items: [], note: '' });
+    // Negative and nameless rows are dropped, not passed on as burn.
+    expect(normalizeKcalEstimate({ total: -50, items: [{ name: '', kcal: 90 }, { name: 'Бег', kcal: -10 }] }))
+      .toEqual({ total: 0, items: [{ name: 'Бег', kcal: 0 }], note: '' });
   });
 });
 

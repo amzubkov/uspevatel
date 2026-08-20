@@ -9,6 +9,7 @@ import {
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { VoiceCommandButton } from "../components/VoiceCommandButton";
 import { createStackNavigator } from "@react-navigation/stack";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSettingsStore } from "../store/settingsStore";
 import { colors } from "../utils/theme";
 // import { getSyncFolder } from "../db/database";
@@ -42,6 +43,12 @@ import { ContactDetailScreen } from "../screens/ContactDetailScreen";
 
 const Tab = createBottomTabNavigator();
 const Stack = createStackNavigator();
+
+// Header content height below the status bar. Android's navigator default is
+// 64 — two lines' worth of space for a single-line title. headerStyle.height
+// covers the status-bar spacer too, hence the inset in every call site.
+export const COMPACT_HEADER_CONTENT = 44;
+const COMPACT_HEADER_TITLE = { fontSize: 17 };
 
 function TabEmoji({ emoji, color }: { emoji: string; color: string }) {
   return <Text style={{ fontSize: 18 }}>{emoji}</Text>;
@@ -108,6 +115,7 @@ function PlannerDateTime() {
 function CategoryTabs() {
   const theme = useSettingsStore((s) => s.theme);
   const navBarPadding = useSettingsStore((s) => s.navBarPadding);
+  const insets = useSafeAreaInsets();
   const c = colors[theme];
 
   const screenOptions = useMemo(
@@ -115,12 +123,12 @@ function CategoryTabs() {
       tabBarStyle: { backgroundColor: c.card, borderTopColor: c.border },
       tabBarActiveTintColor: c.primary,
       tabBarInactiveTintColor: c.textSecondary,
-      headerStyle: { backgroundColor: c.card },
+      headerStyle: { backgroundColor: c.card, height: insets.top + COMPACT_HEADER_CONTENT },
       headerTintColor: c.text,
       headerTitle: "",
       tabBarLabelStyle: { fontSize: 10, fontWeight: "700" as const },
     }),
-    [theme, navBarPadding],
+    [theme, navBarPadding, insets.top],
   );
 
   return (
@@ -216,6 +224,7 @@ function CategoryTabs() {
 export function AppNavigator() {
   const theme = useSettingsStore((s) => s.theme);
   const navBarPad = useSettingsStore((s) => s.navBarPadding);
+  const insets = useSafeAreaInsets();
   const c = colors[theme];
 
   const navTheme = useMemo(() => {
@@ -236,10 +245,11 @@ export function AppNavigator() {
 
   const stackScreenOptions = useMemo(
     () => ({
-      headerStyle: { backgroundColor: c.card },
+      headerStyle: { backgroundColor: c.card, height: insets.top + COMPACT_HEADER_CONTENT },
+      headerTitleStyle: COMPACT_HEADER_TITLE,
       headerTintColor: c.text,
     }),
-    [theme],
+    [theme, insets.top],
   );
 
   return (

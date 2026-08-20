@@ -46,6 +46,9 @@ export interface Settings {
   fontSize: number; // 12-20, default 15
   navBarPadding: boolean; // extra bottom padding for devices with on-screen nav buttons
   city: string; // prodoctorov slug, e.g. "moskva", "spb"
+  // Training points: charge per set (default, matches how volume research
+  // counts) or per rep. See utils/points.ts.
+  pointsUnit: 'set' | 'rep';
 }
 
 export const CATEGORY_LABELS: Record<Category, string> = {

@@ -3,7 +3,8 @@
 // over the last 7 days. Pure — called from a useMemo, not stored in zustand.
 
 import { Exercise, Muscle, WorkoutLog } from '../store/exerciseStore';
-import { MuscleCode, PRIMARY_WEIGHT, SECONDARY_WEIGHT } from '../db/muscleMap';
+import { MuscleCode } from '../db/muscleMap';
+import { muscleContributions } from './points';
 
 export type VolumeState = 'zero' | 'under' | 'ok' | 'over';
 
@@ -62,13 +63,11 @@ export function muscleStats(params: {
 }): MuscleStat[] {
   const { muscles, exercises, logs, priorities, date } = params;
 
-  const roleByExercise = new Map<number, { primary?: MuscleCode; secondary: MuscleCode[] }>();
+  // Share of a set each muscle banks, straight from the pair's 1-5 points.
+  const involvedByExercise = new Map<number, { code: MuscleCode; weight: number }[]>();
   for (const exercise of exercises) {
-    if (!exercise.primaryMuscle && !exercise.secondaryMuscles?.length) continue;
-    roleByExercise.set(exercise.id, {
-      primary: exercise.primaryMuscle,
-      secondary: exercise.secondaryMuscles ?? [],
-    });
+    const rows = muscleContributions(exercise);
+    if (rows.length) involvedByExercise.set(exercise.id, rows);
   }
 
   const lastDate = new Map<MuscleCode, string>();
@@ -79,13 +78,10 @@ export function muscleStats(params: {
     // Only work up to the selected day — planning a past date must not see
     // sets logged after it.
     if (log.date > date) continue;
-    const roles = roleByExercise.get(log.exerciseId);
-    if (!roles) continue;
-    const involved: [MuscleCode, number][] = [];
-    if (roles.primary) involved.push([roles.primary, PRIMARY_WEIGHT]);
-    for (const code of roles.secondary) involved.push([code, SECONDARY_WEIGHT]);
+    const involved = involvedByExercise.get(log.exerciseId);
+    if (!involved) continue;
 
-    for (const [code, weight] of involved) {
+    for (const { code, weight } of involved) {
       const known = lastDate.get(code);
       if (!known || log.date > known) lastDate.set(code, log.date);
       if (log.date >= weekStart) sets7.set(code, (sets7.get(code) ?? 0) + log.setNum * weight);
@@ -149,10 +145,7 @@ export function plannedSetsByMuscle(params: {
     if (!exercise) continue;
     const sets = item.sets ?? lastSessionSets(logs, item.exerciseId, date) ?? DEFAULT_PLANNED_SETS;
     if (!(sets > 0)) continue;
-    const involved: [MuscleCode, number][] = [];
-    if (exercise.primaryMuscle) involved.push([exercise.primaryMuscle, PRIMARY_WEIGHT]);
-    for (const code of exercise.secondaryMuscles ?? []) involved.push([code, SECONDARY_WEIGHT]);
-    for (const [code, weight] of involved) {
+    for (const { code, weight } of muscleContributions(exercise)) {
       result.set(code, (result.get(code) ?? 0) + sets * weight);
     }
   }

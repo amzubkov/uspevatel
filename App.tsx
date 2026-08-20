@@ -2,6 +2,7 @@ import 'react-native-gesture-handler';
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Linking, TouchableOpacity } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { AppNavigator } from './src/navigation';
 import { QuickAddModal, QuickAddMode } from './src/components/QuickAddModal';
@@ -194,7 +195,13 @@ export default function App() {
   return (
     <ErrorBoundary>
       <GestureHandlerRootView style={{ flex: 1 }}>
-        <AppLoader />
+        {/* Navigators ship their own compat provider, but the header height is
+            computed outside them (it needs the status-bar inset), so the
+            provider has to sit above everything. initialWindowMetrics keeps the
+            first frame from rendering blank while insets are measured. */}
+        <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+          <AppLoader />
+        </SafeAreaProvider>
       </GestureHandlerRootView>
     </ErrorBoundary>
   );

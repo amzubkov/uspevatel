@@ -73,6 +73,7 @@ export function exerciseKcal(
   liftedWeightKg?: number,
 ): number {
   if (totalReps <= 0) return 0;
+  // Duration classes never reach here — see exerciseMinutesKcal.
   if (ex.weightType > 0 && liftedWeightKg && liftedWeightKg > 0) {
     return totalReps * liftedWeightKg * KCAL_PER_KG_LIFTED_REP * SESSION_REST_AMORTIZATION;
   }
@@ -82,6 +83,33 @@ export function exerciseKcal(
   }
   if (ex.caloriesPerRep && ex.caloriesPerRep > 0) return totalReps * ex.caloriesPerRep;
   return 0;
+}
+
+// A class is time under an intensity, not lifted mass, so the physics branch
+// above cannot price it — MET is the only sane input. No rest amortization:
+// unlike a gym session, the whole class is the training.
+const DEFAULT_CLASS_MET = 4;
+
+export function exerciseMinutesKcal(
+  ex: Pick<Exercise, 'met'>,
+  minutes: number,
+  bodyWeightKg: number,
+): number {
+  if (!(minutes > 0) || bodyWeightKg <= 0) return 0;
+  const met = ex.met && ex.met > 0 ? ex.met : DEFAULT_CLASS_MET;
+  return (minutes * met * bodyWeightKg) / 60;
+}
+
+// kcal of one workout_logs row, picking the right model for the exercise.
+// Every screen that totals a day must go through this — the branch was easy to
+// forget, and a missed one silently prices a 60-minute class at zero.
+export function logKcal(
+  ex: Pick<Exercise, 'name' | 'weightType' | 'caloriesPerRep' | 'durationBased' | 'met'>,
+  log: { weight: number; reps: number; setNum: number; minutes?: number },
+  bodyWeightKg: number,
+): number {
+  if (ex.durationBased) return exerciseMinutesKcal(ex, log.minutes ?? 0, bodyWeightKg);
+  return exerciseKcal(ex, log.reps * log.setNum, bodyWeightKg, log.weight);
 }
 
 // Lookup table used for daily sport entries (5km/10km run labels, football,

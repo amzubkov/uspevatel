@@ -5,7 +5,13 @@ import { File, Paths, Directory } from 'expo-file-system';
 import { todayStr } from '../utils/date';
 import { getDb, getImageBaseDir } from '../db/database';
 import { deleteStoredFile, safeFileExtension } from './attachmentStore';
-import { DEFAULT_PROFILE, MuscleCode } from '../db/muscleMap';
+import {
+  clampPoints,
+  DEFAULT_PRIMARY_POINTS,
+  DEFAULT_SECONDARY_POINTS,
+  DEFAULT_PROFILE,
+  MuscleCode,
+} from '../db/muscleMap';
 
 export interface Exercise {
   id: number;
@@ -18,12 +24,24 @@ export interface Exercise {
   weightType: number; // 0=none, 10=dumbbells, 100=barbell
   caloriesPerRep: number; // kcal per rep (0 = not set)
   priority: number; // 1-10, higher = more valuable in a program
+  // Занятие меряется временем, а не повторами (пилатес, растяжка, интервалка).
+  durationBased?: boolean;
+  met?: number; // MET для калорий по времени; 0 = не задан
   mediaType: string;
   isPreset: boolean;
-  // Muscle marking from exercise_muscles. A set counts fully towards primary
-  // and half towards each secondary — see muscleMap.ts.
+  // Muscle marking from exercise_muscles. How much of a set each muscle banks
+  // is the 1-5 value in musclePoints, not the role — see muscleMap.ts.
   primaryMuscle?: MuscleCode;
   secondaryMuscles?: MuscleCode[];
+  // muscleCode -> 1..5. Missing entry falls back to the role default (5 / 3).
+  musclePoints?: Partial<Record<MuscleCode, number>>;
+}
+
+// One editable row of the marking: which muscle, in what role, worth how much.
+export interface MuscleMarking {
+  code: MuscleCode;
+  role: 'primary' | 'secondary';
+  points: number; // 1..5
 }
 
 export interface Muscle {
@@ -43,6 +61,7 @@ export interface WorkoutLog {
   weight: number;
   reps: number;
   setNum: number;
+  minutes?: number; // >0 только у занятий по времени
   date: string;
   createdAt: string;
 }
@@ -93,9 +112,10 @@ interface ExerciseState {
   load: () => Promise<void>;
   setActiveProfile: (code: string) => Promise<void>;
   addExercise: (name: string, weightType: number, tag?: string, description?: string, imageUri?: string, caloriesPerRep?: number) => Promise<number>;
-  updateExercise: (id: number, updates: Partial<Pick<Exercise, 'name' | 'imageUri' | 'weightType' | 'tag' | 'description' | 'caloriesPerRep' | 'priority'>>) => Promise<void>;
+  updateExercise: (id: number, updates: Partial<Pick<Exercise, 'name' | 'imageUri' | 'weightType' | 'tag' | 'description' | 'caloriesPerRep' | 'priority' | 'durationBased' | 'met'>>) => Promise<void>;
+  setExerciseMuscles: (id: number, markings: MuscleMarking[]) => Promise<void>;
   removeExercise: (id: number) => Promise<void>;
-  addLog: (exerciseId: number, weight: number, reps: number, setNum: number) => Promise<void>;
+  addLog: (exerciseId: number, weight: number, reps: number, setNum: number, minutes?: number) => Promise<void>;
   updateLog: (id: number, fields: Partial<Pick<WorkoutLog, 'weight' | 'reps' | 'setNum'>>) => Promise<void>;
   removeLog: (id: number) => Promise<void>;
   getExercisesForDay: (dayId: number) => Exercise[];
@@ -140,6 +160,8 @@ function rowToExercise(r: any): Exercise {
     weightType: r.weight_type ?? 10,
     caloriesPerRep: r.calories_per_rep || 0,
     priority: r.priority ?? 5,
+    durationBased: !!r.duration_based,
+    met: r.met || 0,
     mediaType: r.media_type || 'photo',
     isPreset: !!r.is_preset,
   };
@@ -182,6 +204,7 @@ function rowToLog(r: any): WorkoutLog {
     weight: r.weight,
     reps: r.reps,
     setNum: r.set_num || 1,
+    minutes: r.minutes || 0,
     date: r.date,
     createdAt: r.created_at || r.date,
   };
@@ -225,8 +248,8 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
     const priorityRows = await db.getAllAsync<{ profile_code: string; muscle_code: string; priority: number }>(
       'SELECT profile_code, muscle_code, priority FROM profile_priorities'
     );
-    const markingRows = await db.getAllAsync<{ exercise_id: number; muscle_code: MuscleCode; role: string }>(
-      'SELECT exercise_id, muscle_code, role FROM exercise_muscles'
+    const markingRows = await db.getAllAsync<{ exercise_id: number; muscle_code: MuscleCode; role: string; points: number | null }>(
+      'SELECT exercise_id, muscle_code, role, points FROM exercise_muscles'
     );
     const activeRow = await db.getFirstAsync<{ value: string }>(
       "SELECT value FROM settings WHERE key = 'trainingProfile'"
@@ -236,11 +259,20 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
     for (const row of priorityRows) {
       (priorities[row.profile_code] ||= {})[row.muscle_code] = row.priority;
     }
-    const markings = new Map<number, { primary?: MuscleCode; secondary: MuscleCode[] }>();
+    const markings = new Map<number, {
+      primary?: MuscleCode;
+      secondary: MuscleCode[];
+      points: Partial<Record<MuscleCode, number>>;
+    }>();
     for (const row of markingRows) {
-      const entry = markings.get(row.exercise_id) || { secondary: [] };
-      if (row.role === 'primary') entry.primary = row.muscle_code;
+      const entry = markings.get(row.exercise_id) || { secondary: [], points: {} };
+      const isPrimary = row.role === 'primary';
+      if (isPrimary) entry.primary = row.muscle_code;
       else entry.secondary.push(row.muscle_code);
+      entry.points[row.muscle_code] = clampPoints(
+        row.points,
+        isPrimary ? DEFAULT_PRIMARY_POINTS : DEFAULT_SECONDARY_POINTS,
+      );
       markings.set(row.exercise_id, entry);
     }
 
@@ -252,6 +284,7 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
         const marking = markings.get(exercise.id);
         if (marking?.primary) exercise.primaryMuscle = marking.primary;
         if (marking?.secondary.length) exercise.secondaryMuscles = marking.secondary;
+        if (marking) exercise.musclePoints = marking.points;
         return exercise;
       }),
       muscles: muscleRows.map((r) => ({ code: r.code, name: r.name, short: r.short_name })),
@@ -354,9 +387,10 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
         }
       }
       await db.runAsync(
-        `UPDATE exercises SET name=?, weight_type=?, tag=?, description=?, calories_per_rep=?, priority=?
+        `UPDATE exercises SET name=?, weight_type=?, tag=?, description=?, calories_per_rep=?, priority=?, duration_based=?, met=?
           ${newRelativePath !== undefined ? ', image_data=?' : ''} WHERE id=?`,
         [merged.name, merged.weightType, merged.tag, merged.description, merged.caloriesPerRep, merged.priority ?? 5,
+         merged.durationBased ? 1 : 0, merged.met ?? 0,
          ...(newRelativePath !== undefined ? [newRelativePath] : []), id],
       );
     } catch (error) {
@@ -365,6 +399,54 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
     }
     set((s) => ({ exercises: s.exercises.map((e) => (e.id === id ? merged : e)) }));
     if (newRelativePath !== undefined) deleteStoredFile(oldImage?.image_data);
+  },
+
+  // Replaces the whole marking for one exercise: at most one primary, any
+  // number of secondaries, each with its own 1-5 points. Written DB-first in a
+  // transaction — a half-applied marking would silently skew weekly volume.
+  setExerciseMuscles: async (id, markings) => {
+    const seen = new Set<MuscleCode>();
+    const rows: MuscleMarking[] = [];
+    let primaryTaken = false;
+    for (const marking of markings) {
+      if (seen.has(marking.code)) continue;
+      const isPrimary = marking.role === 'primary' && !primaryTaken;
+      if (isPrimary) primaryTaken = true;
+      seen.add(marking.code);
+      rows.push({
+        code: marking.code,
+        role: isPrimary ? 'primary' : 'secondary',
+        points: clampPoints(marking.points, isPrimary ? DEFAULT_PRIMARY_POINTS : DEFAULT_SECONDARY_POINTS),
+      });
+    }
+
+    const db = await getDb();
+    await db.withExclusiveTransactionAsync(async (tx) => {
+      await tx.runAsync('DELETE FROM exercise_muscles WHERE exercise_id = ?', [id]);
+      for (const row of rows) {
+        await tx.runAsync(
+          'INSERT INTO exercise_muscles (exercise_id, muscle_code, role, points) VALUES (?, ?, ?, ?)',
+          [id, row.code, row.role, row.points],
+        );
+      }
+    });
+
+    const primary = rows.find((r) => r.role === 'primary')?.code;
+    const secondary = rows.filter((r) => r.role === 'secondary').map((r) => r.code);
+    const points: Partial<Record<MuscleCode, number>> = {};
+    for (const row of rows) points[row.code] = row.points;
+    set((s) => ({
+      exercises: s.exercises.map((e) =>
+        e.id === id
+          ? {
+              ...e,
+              primaryMuscle: primary,
+              secondaryMuscles: secondary.length ? secondary : undefined,
+              musclePoints: points,
+            }
+          : e,
+      ),
+    }));
   },
 
   removeExercise: async (id) => {
@@ -383,15 +465,15 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
     deleteStoredFile(imagePath);
   },
 
-  addLog: async (exerciseId, weight, reps, setNum) => {
+  addLog: async (exerciseId, weight, reps, setNum, minutes = 0) => {
     const db = await getDb();
     const date = todayStr();
     const createdAt = nowTimestamp();
     const res = await db.runAsync(
-      'INSERT INTO workout_logs (exercise_id, weight, reps, set_num, date, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [exerciseId, weight, reps, setNum, date, createdAt]
+      'INSERT INTO workout_logs (exercise_id, weight, reps, set_num, minutes, date, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [exerciseId, weight, reps, setNum, minutes, date, createdAt]
     );
-    const log: WorkoutLog = { id: res.lastInsertRowId, exerciseId, weight, reps, setNum, date, createdAt };
+    const log: WorkoutLog = { id: res.lastInsertRowId, exerciseId, weight, reps, setNum, minutes, date, createdAt };
     set((s) => ({ logs: [log, ...s.logs] }));
   },
 

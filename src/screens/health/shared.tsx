@@ -26,6 +26,8 @@ export function PersonPicker({ persons, value, onChange, c }: {
 
 export const s = StyleSheet.create({
   card: { borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 10 },
+  // Метрик на экране десятки — им тесная карточка, остальным вкладкам обычная.
+  cardCompact: { borderWidth: 1, borderRadius: 10, padding: 8, marginBottom: 6 },
   cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   metricName: { fontSize: 15, fontWeight: '700' },
   entryRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 4 },

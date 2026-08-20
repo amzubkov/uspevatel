@@ -14,6 +14,7 @@ interface SettingsState extends Settings {
   setFontSize: (size: number) => void;
   setNavBarPadding: (on: boolean) => void;
   setCity: (city: string) => void;
+  setPointsUnit: (unit: 'set' | 'rep') => void;
 }
 
 async function getSetting(key: string, fallback: string): Promise<string> {
@@ -36,6 +37,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   fontSize: 15,
   navBarPadding: false,
   city: '',
+  pointsUnit: 'set',
   loaded: false,
 
   load: async () => {
@@ -48,9 +50,10 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
     const fontSize = parseInt(await getSetting('fontSize', '15'));
     const navBarPadding = (await getSetting('navBarPadding', 'false')) === 'true';
     const city = await getSetting('city', '');
+    const pointsUnit = (await getSetting('pointsUnit', 'set')) === 'rep' ? 'rep' : 'set';
     set({
       contextCategories, dailyReminderTime, weeklyReminderTime, weeklyReminderDay,
-      theme, fontSize, navBarPadding, city, loaded: true,
+      theme, fontSize, navBarPadding, city, pointsUnit, loaded: true,
     });
   },
 
@@ -76,4 +79,5 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
   setFontSize: (size) => { const s = Math.max(12, Math.min(20, size)); set({ fontSize: s }); setSetting('fontSize', String(s)); },
   setNavBarPadding: (on) => { set({ navBarPadding: on }); setSetting('navBarPadding', String(on)); },
   setCity: (city) => { set({ city }); setSetting('city', city); },
+  setPointsUnit: (unit) => { set({ pointsUnit: unit }); setSetting('pointsUnit', unit); },
 }));

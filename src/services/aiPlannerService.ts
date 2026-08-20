@@ -9,6 +9,7 @@ import { ollamaChatJson, getSetting, setSetting } from './ollamaClient';
 import { isValidDateStr, shiftDateStr, todayStr } from '../utils/date';
 import { normalizeWorkoutPlan } from '../utils/aiValidation';
 import { muscleStats, workoutDaysLast7 } from '../utils/muscleVolume';
+import { muscleContributions } from '../utils/points';
 
 export { getOllamaKey, setOllamaKey, getOllamaModel, setOllamaModel, SUGGESTED_MODELS } from './ollamaClient';
 
@@ -81,7 +82,7 @@ async function buildContext(targetDate: string, minutes: number): Promise<string
     .map((e) => `${e.date}: ${e.type} ${e.count}`)
     .join('; ') || 'нет';
 
-  // Catalog: id, name, primary muscle, tag, priority, last done
+  // Catalog: id, name, muscles with their 1-5 points, tag, priority, last done
   const lastDone = new Map<number, string>();
   for (const l of logs) if (!lastDone.has(l.exerciseId)) lastDone.set(l.exerciseId, l.date);
   const { muscles, profiles, profilePriorities, activeProfile } = useExerciseStore.getState();
@@ -89,7 +90,13 @@ async function buildContext(targetDate: string, minutes: number): Promise<string
   const activePriorities = profilePriorities[activeProfile] ?? {};
   const catalog = exercises
     .map((e) => {
-      const muscle = e.primaryMuscle ? muscleNames.get(e.primaryMuscle) ?? e.primaryMuscle : '-';
+      // Every muscle it pays, with the points a set is worth there. The model
+      // needs the assisting work too: picking only by the primary muscle is how
+      // a plan ends up doing rows and curls on the same day.
+      const rows = muscleContributions(e);
+      const muscle = rows.length
+        ? rows.map((r) => `${muscleNames.get(r.code) ?? r.code}:${r.points}`).join('+')
+        : '-';
       return `${e.id}|${e.name}|${muscle}|${e.tag || '-'}|★${e.priority}|посл:${lastDone.get(e.id) || 'никогда'}`;
     })
     .join('\n');
@@ -187,7 +194,7 @@ ${upcoming}
 ПРОГРАММЫ ПОЛЬЗОВАТЕЛЯ (дни и состав):
 ${programsText}
 
-КАТАЛОГ УПРАЖНЕНИЙ (id|название|основная мышца|старый тег|приоритет 1-10|последний раз):
+КАТАЛОГ УПРАЖНЕНИЙ (id|название|мышцы с очками 1-5 за подход|старый тег|приоритет 1-10|последний раз):
 ${catalog}`;
 }
 
