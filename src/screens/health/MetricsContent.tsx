@@ -258,6 +258,29 @@ export function MetricsContent({ activePerson, persons }: { activePerson: string
     [entries],
   );
 
+  // Группировка по разделам. Раньше жила IIFE прямо в JSX: пересобиралась на
+  // каждый рендер и отдавала SectionList новую ссылку, из-за чего он передиффивал
+  // весь список — тап по одной карточке перерисовывал все.
+  const sections = useMemo(() => {
+    const groupMap = new Map<string, string>();
+    for (const p of HEALTH_PRESETS) groupMap.set(p.name.toLowerCase(), p.group);
+
+    const grouped = new Map<string, HealthMetric[]>();
+    for (const m of filteredMetrics) {
+      const group = groupMap.get(m.name.toLowerCase()) || 'Другое';
+      const arr = grouped.get(group) || [];
+      arr.push(m);
+      grouped.set(group, arr);
+    }
+
+    const result: { title: string; data: HealthMetric[] }[] = [];
+    for (const g of [...HEALTH_GROUPS, 'Другое']) {
+      const data = grouped.get(g);
+      if (data?.length) result.push({ title: g, data });
+    }
+    return result;
+  }, [filteredMetrics]);
+
   const renderMetric = ({ item: m }: { item: HealthMetric }) => {
     const isExpanded = expandedMetric === m.id;
     const metricEntries = entriesForMetric(m.id);
@@ -410,28 +433,9 @@ export function MetricsContent({ activePerson, persons }: { activePerson: string
       </View>
 
       <SectionList
-        sections={(() => {
-          // Build group map from presets
-          const groupMap = new Map<string, string>();
-          for (const p of HEALTH_PRESETS) groupMap.set(p.name.toLowerCase(), p.group);
-          // Group metrics
-          const grouped = new Map<string, HealthMetric[]>();
-          for (const m of filteredMetrics) {
-            const group = groupMap.get(m.name.toLowerCase()) || 'Другое';
-            const arr = grouped.get(group) || [];
-            arr.push(m);
-            grouped.set(group, arr);
-          }
-          // Sort groups by HEALTH_GROUPS order
-          const sections: { title: string; data: HealthMetric[] }[] = [];
-          for (const g of [...HEALTH_GROUPS, 'Другое']) {
-            const data = grouped.get(g);
-            if (data?.length) sections.push({ title: g, data });
-          }
-          return sections;
-        })()}
+        sections={sections}
         keyExtractor={(m) => m.id}
-        renderItem={({ item }) => renderMetric({ item })}
+        renderItem={renderMetric}
         renderSectionHeader={({ section }) => (
           <Text style={{ color: c.primary, fontSize: 13, fontWeight: '700', paddingHorizontal: 12, paddingTop: 12, paddingBottom: 4 }}>
             {section.title}

@@ -1,6 +1,10 @@
 import {
   calculateEntryNutrition,
   estimateKcalFromMacros,
+  formatMacro,
+  inferMeal,
+  numberInput,
+  parseNonNegative,
   suggestFoodsForDay,
   sumNutrition,
 } from '../nutrition';
@@ -199,5 +203,46 @@ describe('food suggestions', () => {
     expect(totalGrams).toBeLessThanOrEqual(500);
     expect(result.every((item) => item.amountGrams <= 300)).toBe(true);
     expect(result.map((item) => item.food.name).join(' ')).not.toMatch(/масло|майонез|сахар|мёд|лимон|кетчуп/i);
+  });
+});
+
+describe('поля дневника питания', () => {
+  it('определяет приём пищи по времени', () => {
+    expect(inferMeal('07:30')).toBe('breakfast');
+    expect(inferMeal('10:59')).toBe('breakfast');
+    expect(inferMeal('11:00')).toBe('lunch');
+    expect(inferMeal('15:59')).toBe('lunch');
+    expect(inferMeal('16:00')).toBe('dinner');
+    expect(inferMeal('20:59')).toBe('dinner');
+    expect(inferMeal('21:00')).toBe('snack');
+    expect(inferMeal('23:45')).toBe('snack');
+  });
+
+  it('не падает на мусоре во времени', () => {
+    expect(inferMeal('')).toBe('snack');
+    expect(inferMeal('чепуха')).toBe('snack');
+  });
+
+  it('показывает дробные числа с запятой, целые без хвоста', () => {
+    expect(numberInput(100)).toBe('100');
+    expect(numberInput(1.5)).toBe('1,5');
+    expect(numberInput(0)).toBe('0');
+  });
+
+  it('разбирает число из поля: пусто это ноль, мусор это ошибка', () => {
+    expect(parseNonNegative('')).toBe(0);
+    expect(parseNonNegative('  ')).toBe(0);
+    expect(parseNonNegative('12,5')).toBe(12.5);
+    expect(parseNonNegative('12.5')).toBe(12.5);
+    // null, а не 0: вызывающий должен отличить незаполненное поле от ошибки.
+    expect(parseNonNegative('-5')).toBeNull();
+    expect(parseNonNegative('абв')).toBeNull();
+  });
+
+  it('округляет макросы: мелкие с десятой, крупные целыми', () => {
+    expect(formatMacro(4.26)).toBe('4.3');
+    expect(formatMacro(9.99)).toBe('10.0');
+    expect(formatMacro(10)).toBe('10');
+    expect(formatMacro(123.7)).toBe('124');
   });
 });

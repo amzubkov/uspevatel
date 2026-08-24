@@ -146,14 +146,28 @@ export function calcDailyEntriesKcal(entries: SportEntry[], bodyWeightKg: number
   return entries.reduce((sum, e) => sum + calcDailyEntryKcal(e, bodyWeightKg), 0);
 }
 
-// Body weight at a given date (last 'weight' entry on or before the date).
-// Falls back to the earliest known weight, then to `fallbackKg`.
-export function getBodyWeightAt(entries: SportEntry[], date: string, fallbackKg = 80): number {
+/**
+ * Резолвер веса тела на дату: сортирует записи веса один раз и возвращает
+ * функцию поиска. Нужен там, где вес спрашивают по многим датам подряд —
+ * getBodyWeightAt внутри цикла по дням пересортировывал бы весь массив на
+ * каждый день. Возвращает вес последнего взвешивания на дату или раньше,
+ * иначе самое раннее известное, иначе fallbackKg.
+ */
+export function bodyWeightResolver(entries: SportEntry[], fallbackKg = 80): (date: string) => number {
   const weights = entries
     .filter((e) => e.type === 'weight')
     .sort((a, b) => (b.date + b.time).localeCompare(a.date + a.time));
-  if (weights.length === 0) return fallbackKg;
-  const on = weights.find((w) => w.date <= date);
-  if (on) return on.count;
-  return weights[weights.length - 1].count;
+  const earliest = weights.length ? weights[weights.length - 1].count : fallbackKg;
+  return (date: string) => {
+    if (weights.length === 0) return fallbackKg;
+    const on = weights.find((w) => w.date <= date);
+    return on ? on.count : earliest;
+  };
+}
+
+// Body weight at a given date (last 'weight' entry on or before the date).
+// Falls back to the earliest known weight, then to `fallbackKg`.
+// Для одиночного запроса; по многим датам — bodyWeightResolver.
+export function getBodyWeightAt(entries: SportEntry[], date: string, fallbackKg = 80): number {
+  return bodyWeightResolver(entries, fallbackKg)(date);
 }

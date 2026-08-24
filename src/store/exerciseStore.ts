@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { create } from 'zustand';
 import { Alert } from 'react-native';
 import * as Crypto from 'expo-crypto';
@@ -230,30 +231,38 @@ export const useExerciseStore = create<ExerciseState>()((set, get) => ({
   load: async () => {
     if (get().loaded) return;
     const db = await getDb();
-    const exRows = await db.getAllAsync('SELECT * FROM exercises ORDER BY tag, name');
-    const logRows = await db.getAllAsync('SELECT * FROM workout_logs ORDER BY date DESC, created_at DESC');
-    const progRows = await db.getAllAsync<{ id: number; name: string }>('SELECT * FROM programs');
-    const dayRows = await db.getAllAsync<{ id: number; program_id: number; day_number: number; name: string | null; description: string | null }>(
-      'SELECT * FROM days ORDER BY program_id, day_number'
-    );
-    const planRows = await db.getAllAsync<{ id: number; date: string; exercise_id: number; order_num: number; sets: number | null; reps: number | null; weight: number | null }>(
-      'SELECT * FROM workout_plan ORDER BY date, order_num, id'
-    );
-    const muscleRows = await db.getAllAsync<{ code: MuscleCode; name: string; short_name: string }>(
-      'SELECT code, name, short_name FROM muscles ORDER BY order_num, code'
-    );
-    const profileRows = await db.getAllAsync<{ code: string; name: string }>(
-      'SELECT code, name FROM training_profiles ORDER BY order_num, code'
-    );
-    const priorityRows = await db.getAllAsync<{ profile_code: string; muscle_code: string; priority: number }>(
-      'SELECT profile_code, muscle_code, priority FROM profile_priorities'
-    );
-    const markingRows = await db.getAllAsync<{ exercise_id: number; muscle_code: MuscleCode; role: string; points: number | null }>(
-      'SELECT exercise_id, muscle_code, role, points FROM exercise_muscles'
-    );
-    const activeRow = await db.getFirstAsync<{ value: string }>(
-      "SELECT value FROM settings WHERE key = 'trainingProfile'"
-    );
+    // Все десять выборок независимы. По одной с await на каждой они выстраивались
+    // в цепочку из десяти круговых вызовов через мост — на старте это заметно,
+    // а порядок здесь никому не нужен.
+    const [
+      exRows, logRows, progRows, dayRows, planRows,
+      muscleRows, profileRows, priorityRows, markingRows, activeRow,
+    ] = await Promise.all([
+      db.getAllAsync('SELECT * FROM exercises ORDER BY tag, name'),
+      db.getAllAsync('SELECT * FROM workout_logs ORDER BY date DESC, created_at DESC'),
+      db.getAllAsync<{ id: number; name: string }>('SELECT * FROM programs'),
+      db.getAllAsync<{ id: number; program_id: number; day_number: number; name: string | null; description: string | null }>(
+        'SELECT * FROM days ORDER BY program_id, day_number'
+      ),
+      db.getAllAsync<{ id: number; date: string; exercise_id: number; order_num: number; sets: number | null; reps: number | null; weight: number | null }>(
+        'SELECT * FROM workout_plan ORDER BY date, order_num, id'
+      ),
+      db.getAllAsync<{ code: MuscleCode; name: string; short_name: string }>(
+        'SELECT code, name, short_name FROM muscles ORDER BY order_num, code'
+      ),
+      db.getAllAsync<{ code: string; name: string }>(
+        'SELECT code, name FROM training_profiles ORDER BY order_num, code'
+      ),
+      db.getAllAsync<{ profile_code: string; muscle_code: string; priority: number }>(
+        'SELECT profile_code, muscle_code, priority FROM profile_priorities'
+      ),
+      db.getAllAsync<{ exercise_id: number; muscle_code: MuscleCode; role: string; points: number | null }>(
+        'SELECT exercise_id, muscle_code, role, points FROM exercise_muscles'
+      ),
+      db.getFirstAsync<{ value: string }>(
+        "SELECT value FROM settings WHERE key = 'trainingProfile'"
+      ),
+    ]);
 
     const priorities: Record<string, Record<string, number>> = {};
     for (const row of priorityRows) {
@@ -633,4 +642,20 @@ export async function loadDayExercises(dayId: number): Promise<Exercise[]> {
     [dayId]
   );
   return rows.map(rowToExercise);
+}
+
+/**
+ * Каталог упражнений по id. Экраны сводят логи с упражнениями в циклах, и
+ * `exercises.find()` внутри такого цикла — это O(n²): 470 логов × 118
+ * упражнений на каждый пересчёт. Хук отдаёт готовую Map и пересобирает её
+ * только при смене каталога.
+ */
+export function useExerciseById(): Map<number, Exercise> {
+  const exercises = useExerciseStore((s) => s.exercises);
+  return useMemo(() => new Map(exercises.map((e) => [e.id, e])), [exercises]);
+}
+
+/** То же для кода вне компонентов (сервисы, парсеры). */
+export function exerciseMapOf(exercises: Exercise[]): Map<number, Exercise> {
+  return new Map(exercises.map((e) => [e.id, e]));
 }

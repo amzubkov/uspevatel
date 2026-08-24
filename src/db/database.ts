@@ -11,6 +11,8 @@ import {
   PROFILE_PRIORITIES,
   REMARK_ON_V52,
 } from "./muscleMap";
+import { migrateToV52 } from "./migrations/v52-muscle-points";
+import { migrateToV53 } from "./migrations/v53-duration-classes";
 import {
   clearLegacyStorage,
   migrateFromAsyncStorage,
@@ -538,9 +540,23 @@ async function seedMuscleVocabulary(db: SQLite.SQLiteDatabase): Promise<void> {
 // already has any marking is skipped entirely — the user may have fixed it by
 // hand, and exercise ids are never touched, so logs and plans stay intact.
 async function syncExerciseMuscles(db: SQLite.SQLiteDatabase): Promise<void> {
+  // Обычный запуск ничего не меняет: упражнения те же, разметка та же. Дешёвая
+  // подпись из трёх счётчиков ловит всё, что может потребовать пересинка —
+  // новое упражнение, снятая разметка, обновление приложения с новой картой.
+  // Одна выборка вместо полной загрузки каталога на каждом старте.
+  const sig = await db.getFirstAsync<{ ex: number; marked: number }>(
+    `SELECT (SELECT COUNT(*) FROM exercises) ex,
+            (SELECT COUNT(DISTINCT exercise_id) FROM exercise_muscles) marked`,
+  );
+  const signature = `${sig?.ex ?? 0}:${sig?.marked ?? 0}:${Object.keys(EXERCISE_MUSCLES).length}`;
+  const seen = await db.getFirstAsync<{ value: string }>(
+    "SELECT value FROM settings WHERE key = 'muscleSyncSignature'",
+  );
+  if (seen?.value === signature) return;
+
   const rows = await db.getAllAsync<{ id: number; name: string }>('SELECT id, name FROM exercises');
-  // One query for the whole marked set — this runs on every launch, so a
-  // per-exercise COUNT would mean a hundred round-trips at startup.
+  // One query for the whole marked set — a per-exercise COUNT would mean a
+  // hundred round-trips.
   const markedRows = await db.getAllAsync<{ exercise_id: number }>(
     'SELECT DISTINCT exercise_id FROM exercise_muscles',
   );
@@ -561,6 +577,17 @@ async function syncExerciseMuscles(db: SQLite.SQLiteDatabase): Promise<void> {
       );
     }
   }
+
+  // Подпись пишем ПОСЛЕ вставок и пересчитываем заново: после разметки счётчик
+  // marked вырос, и сохранённая до вставок подпись не совпала бы никогда.
+  const after = await db.getFirstAsync<{ ex: number; marked: number }>(
+    `SELECT (SELECT COUNT(*) FROM exercises) ex,
+            (SELECT COUNT(DISTINCT exercise_id) FROM exercise_muscles) marked`,
+  );
+  await db.runAsync(
+    "INSERT OR REPLACE INTO settings (key, value) VALUES ('muscleSyncSignature', ?)",
+    [`${after?.ex ?? 0}:${after?.marked ?? 0}:${Object.keys(EXERCISE_MUSCLES).length}`],
+  );
 }
 
 const REQUIRED_LATEST_COLUMNS: Record<string, readonly string[]> = {
@@ -1397,68 +1424,11 @@ async function initializeDb(): Promise<SQLite.SQLiteDatabase> {
   }
 
   if (currentVer < 52) {
-    // Points 1-5 per (exercise, muscle) pair. The role alone could only say
-    // "full set or half a set"; a hip thrust and a squat both list glutes, but
-    // the glutes bank very different amounts. Backfilled from the role so the
-    // weekly volume numbers do not move on upgrade: primary 5 = 1.0 set,
-    // secondary 3 = 0.5 — exactly the old PRIMARY_WEIGHT / SECONDARY_WEIGHT.
-    await alterIgnoringDuplicate(
-      'ALTER TABLE exercise_muscles ADD COLUMN points INTEGER NOT NULL DEFAULT 0;',
-    );
-    await db.runAsync(
-      `UPDATE exercise_muscles
-       SET points = CASE WHEN role = 'primary' THEN ? ELSE ? END
-       WHERE points IS NULL OR points <= 0`,
-      [DEFAULT_PRIMARY_POINTS, DEFAULT_SECONDARY_POINTS],
-    );
-    // Exercises whose roles or muscle list changed since v51: drop their rows
-    // so the syncExerciseMuscles call below rewrites them from the map. Points
-    // alone cannot express "core primary became erectors primary".
-    for (const name of REMARK_ON_V52) {
-      await db.runAsync(
-        'DELETE FROM exercise_muscles WHERE exercise_id IN (SELECT id FROM exercises WHERE name = ? OR TRIM(name) = ?)',
-        [name, name],
-      );
-    }
-    // Curated per-pair values from the name-keyed map. Safe to apply wholesale
-    // here and only here: the column was just created, so nothing can be a
-    // hand-made value yet. Later launches never touch a row again.
-    const markedExercises = await db.getAllAsync<{ id: number; name: string }>(
-      'SELECT id, name FROM exercises',
-    );
-    for (const exercise of markedExercises) {
-      const mapping = EXERCISE_MUSCLES[exercise.name] || EXERCISE_MUSCLES[exercise.name.trim()];
-      if (!mapping?.points) continue;
-      for (const [code, points] of Object.entries(mapping.points)) {
-        await db.runAsync(
-          'UPDATE exercise_muscles SET points = ? WHERE exercise_id = ? AND muscle_code = ?',
-          [points, exercise.id, code],
-        );
-      }
-    }
+    await migrateToV52(db);
   }
 
   if (currentVer < 53) {
-    // Занятия (пилатес, растяжка, интервалка) меряются временем, а не
-    // повторами. Флаг на упражнении + минуты в логе; MET нужен потому, что
-    // физическая формула калорий считает поднятый вес, которого здесь нет.
-    await alterIgnoringDuplicate('ALTER TABLE exercises ADD COLUMN duration_based INTEGER NOT NULL DEFAULT 0;');
-    await alterIgnoringDuplicate('ALTER TABLE exercises ADD COLUMN met REAL NOT NULL DEFAULT 0;');
-    await alterIgnoringDuplicate('ALTER TABLE workout_logs ADD COLUMN minutes REAL NOT NULL DEFAULT 0;');
-    // Заводим сами занятия. По имени, чтобы повторный запуск ничего не удвоил
-    // и чтобы уже созданное вручную упражнение с таким именем не потерялось.
-    for (const cls of GROUP_CLASSES) {
-      await db.runAsync(
-        `INSERT INTO exercises (name, weight_type, tag, duration_based, met, is_preset)
-         SELECT ?, 0, ?, 1, ?, 0
-         WHERE NOT EXISTS (SELECT 1 FROM exercises WHERE name = ?)`,
-        [cls.name, cls.tag, cls.met, cls.name],
-      );
-      await db.runAsync(
-        'UPDATE exercises SET duration_based = 1, met = ? WHERE name = ? AND duration_based = 0',
-        [cls.met, cls.name],
-      );
-    }
+    await migrateToV53(db);
   }
 
   if (currentVer === 0) {

@@ -4,7 +4,7 @@ import { View, Text, TextInput, TouchableOpacity, ScrollView, FlatList, StyleShe
 import { useSettingsStore } from '../store/settingsStore';
 import { useDailyLogStore } from '../store/dailyLogStore';
 import { useSportStore } from '../store/sportStore';
-import { useExerciseStore } from '../store/exerciseStore';
+import { useExerciseStore, useExerciseById } from '../store/exerciseStore';
 import { useTaskStore } from '../store/taskStore';
 import { useNutritionStore } from '../store/nutritionStore';
 import { useNutritionGoalStore } from '../store/nutritionGoalStore';
@@ -121,6 +121,7 @@ export function DayReviewScreen() {
 
   const exercises = useExerciseStore((s) => s.exercises);
   const workoutLogs = useExerciseStore((s) => s.logs);
+  const exById = useExerciseById();
 
   // Auto sport data from sportStore (daily counters)
   const sportData = useMemo(() => {
@@ -155,7 +156,7 @@ export function DayReviewScreen() {
     const dayLogs = workoutLogs.filter((l) => l.date === date);
     const grouped = new Map<number, { name: string; sets: number; totalReps: number; maxWeight: number; calories: number }>();
     for (const log of dayLogs) {
-      const ex = exercises.find((e) => e.id === log.exerciseId);
+      const ex = exById.get(log.exerciseId);
       if (!ex) continue;
       const g = grouped.get(log.exerciseId) || { name: ex.name, sets: 0, totalReps: 0, maxWeight: 0, calories: 0 };
       g.sets++;

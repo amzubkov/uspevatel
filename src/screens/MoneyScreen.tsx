@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { View, Text, TextInput, TouchableOpacity, FlatList, ScrollView, KeyboardAvoidingView, Platform, StyleSheet, Alert } from 'react-native';
-import { useMoneyStore, Account, Transaction, BankType } from '../store/moneyStore';
+import { useMoneyStore, useAccountById, Account, Transaction, BankType } from '../store/moneyStore';
 import { useSettingsStore } from '../store/settingsStore';
 import { colors } from '../utils/theme';
 import { DatePickerField } from '../components/DatePickerField';
@@ -61,6 +61,7 @@ export function MoneyScreen() {
   const c = colors[theme];
   const { accounts, addAccount, updateAccount, removeAccount, addTransaction, addTransactionsBatch, addTransfer, updateTransaction, removeTransaction, removeTransactions, addCorrection, getCorrection, getCorrectionDate, getBalance, getTransactionsForAccount, getLastTxDate, getAllCategories, getAllTags } = useMoneyStore();
 
+  const accById = useAccountById();
   const [mainTab, setMainTab] = useState<'accounts' | 'upcoming'>('accounts');
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [showAccountForm, setShowAccountForm] = useState(false);
@@ -108,7 +109,7 @@ export function MoneyScreen() {
   // fails and the user retries, INSERT OR IGNORE cannot duplicate the transfer.
   const transferOperationId = useRef(Crypto.randomUUID());
 
-  const selectedAccount = useMemo(() => accounts.find((a) => a.id === selectedAccountId), [accounts, selectedAccountId]);
+  const selectedAccount = useMemo(() => accById.get(selectedAccountId ?? ''), [accounts, selectedAccountId]);
   const accountTxs = useMemo(() => selectedAccountId ? getTransactionsForAccount(selectedAccountId) : [], [selectedAccountId, useMoneyStore((s) => s.transactions)]);
 
   const { duplicateIds, duplicateGroups } = useMemo(() => {
@@ -169,7 +170,7 @@ export function MoneyScreen() {
     const catMap = new Map<string, { total: number; currency: string }[]>();
     for (const t of txs) {
       const cat = t.category || 'Без категории';
-      const acc = accounts.find((a) => a.id === t.accountId);
+      const acc = accById.get(t.accountId);
       const cur = acc?.currency || 'RUB';
       let arr = catMap.get(cat);
       if (!arr) { arr = []; catMap.set(cat, arr); }
@@ -300,7 +301,7 @@ export function MoneyScreen() {
     setShowTxForm(true);
   };
 
-  const targetAccount = useMemo(() => accounts.find((a) => a.id === txTargetAccountId), [accounts, txTargetAccountId]);
+  const targetAccount = useMemo(() => accById.get(txTargetAccountId ?? ''), [accounts, txTargetAccountId]);
   const needsConversion = txMode === 'transfer' && selectedAccount && targetAccount && selectedAccount.currency !== targetAccount.currency;
 
   const handleSaveTx = async () => {
@@ -728,7 +729,7 @@ export function MoneyScreen() {
           keyExtractor={(t) => t.id}
           contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 20 }}
           renderItem={({ item }) => {
-            const acc = accounts.find((a) => a.id === item.accountId);
+            const acc = accById.get(item.accountId);
             const isExp = expandedTxId === item.id;
             return (
               <View style={{ borderBottomWidth: 0.5, borderColor: c.border }}>
@@ -813,7 +814,7 @@ export function MoneyScreen() {
           keyExtractor={(t) => t.id}
           contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 40 }}
           renderItem={({ item: tx }) => {
-            const acc = accounts.find((a) => a.id === tx.accountId);
+            const acc = accById.get(tx.accountId);
             const isExpanded = expandedTxId === tx.id;
             return (
               <View style={{ borderBottomWidth: 0.5, borderColor: c.border, paddingVertical: 8 }}>

@@ -17,12 +17,6 @@ interface SettingsState extends Settings {
   setPointsUnit: (unit: 'set' | 'rep') => void;
 }
 
-async function getSetting(key: string, fallback: string): Promise<string> {
-  const db = await getDb();
-  const row = await db.getFirstAsync<{ value: string }>('SELECT value FROM settings WHERE key = ?', [key]);
-  return row?.value ?? fallback;
-}
-
 async function setSetting(key: string, value: string) {
   const db = await getDb();
   await db.runAsync('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)', [key, value]);
@@ -42,18 +36,34 @@ export const useSettingsStore = create<SettingsState>()((set, get) => ({
 
   load: async () => {
     if (get().loaded) return;
-    const contextCategories = JSON.parse(await getSetting('contextCategories', '[]'));
-    const dailyReminderTime = await getSetting('dailyReminderTime', '09:00');
-    const weeklyReminderTime = await getSetting('weeklyReminderTime', '10:00');
-    const weeklyReminderDay = parseInt(await getSetting('weeklyReminderDay', '0'));
-    const theme = (await getSetting('theme', 'dark')) as 'light' | 'dark';
-    const fontSize = parseInt(await getSetting('fontSize', '15'));
-    const navBarPadding = (await getSetting('navBarPadding', 'false')) === 'true';
-    const city = await getSetting('city', '');
-    const pointsUnit = (await getSetting('pointsUnit', 'set')) === 'rep' ? 'rep' : 'set';
+    // Одна выборка вместо девяти отдельных SELECT по ключу: это самый первый
+    // await на старте — тема нужна до отрисовки, всё остальное ждёт его.
+    const db = await getDb();
+    const rows = await db.getAllAsync<{ key: string; value: string }>(
+      'SELECT key, value FROM settings',
+    );
+    const map = new Map(rows.map((r) => [r.key, r.value]));
+    const val = (key: string, fallback: string) => map.get(key) ?? fallback;
+
+    let contextCategories: string[] = [];
+    try {
+      const parsed = JSON.parse(val('contextCategories', '[]'));
+      if (Array.isArray(parsed)) contextCategories = parsed;
+    } catch {
+      // Битый JSON не должен ронять весь старт — настройки важнее одного поля.
+    }
+
     set({
-      contextCategories, dailyReminderTime, weeklyReminderTime, weeklyReminderDay,
-      theme, fontSize, navBarPadding, city, pointsUnit, loaded: true,
+      contextCategories,
+      dailyReminderTime: val('dailyReminderTime', '09:00'),
+      weeklyReminderTime: val('weeklyReminderTime', '10:00'),
+      weeklyReminderDay: parseInt(val('weeklyReminderDay', '0')) || 0,
+      theme: val('theme', 'dark') as 'light' | 'dark',
+      fontSize: parseInt(val('fontSize', '15')) || 15,
+      navBarPadding: val('navBarPadding', 'false') === 'true',
+      city: val('city', ''),
+      pointsUnit: val('pointsUnit', 'set') === 'rep' ? 'rep' : 'set',
+      loaded: true,
     });
   },
 

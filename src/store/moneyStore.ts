@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { create } from 'zustand';
 import * as Crypto from 'expo-crypto';
 import type { SQLiteDatabase } from 'expo-sqlite';
@@ -433,3 +434,12 @@ export const useMoneyStore = create<MoneyState>()((set, get) => ({
     return txs.reduce((max, t) => t.date > max ? t.date : max, txs[0].date);
   },
 }));
+
+/**
+ * Счета по id. Списки транзакций сводят каждую строку со счётом, а транзакций
+ * тысячи — `accounts.find()` в рендере строки превращает это в O(n×m).
+ */
+export function useAccountById(): Map<string, Account> {
+  const accounts = useMoneyStore((s) => s.accounts);
+  return useMemo(() => new Map(accounts.map((a) => [a.id, a])), [accounts]);
+}

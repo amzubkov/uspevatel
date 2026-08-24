@@ -2,13 +2,13 @@ import React, { useMemo, useState, useEffect, useRef } from 'react';
 import { View, Text, TextInput, TouchableOpacity, FlatList, ScrollView, StyleSheet, Alert, KeyboardAvoidingView, Platform, Modal } from 'react-native';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useSportStore, SportEntry } from '../store/sportStore';
-import { useExerciseStore, Exercise, WorkoutLog } from '../store/exerciseStore';
+import { useExerciseStore, useExerciseById, Exercise, WorkoutLog } from '../store/exerciseStore';
 import { ExercisesScreen } from './ExercisesScreen';
 import { WorkoutPlanScreen } from './WorkoutPlanScreen';
 import { useSettingsStore } from '../store/settingsStore';
 import { colors } from '../utils/theme';
 import { parseLocalDate, shiftDateStr, todayStr, WEEKDAYS_SUN_LOWER } from '../utils/date';
-import { calcDailyEntryKcal as utilCalcCalories, calcDailyEntriesKcal as utilCalcCaloriesForEntries, getBodyWeightAt, logKcal } from '../utils/calories';
+import { calcDailyEntryKcal as utilCalcCalories, calcDailyEntriesKcal as utilCalcCaloriesForEntries, bodyWeightResolver, logKcal } from '../utils/calories';
 import { pointsSummary } from '../utils/points';
 import { DAILY_COUNTER_LABELS } from '../db/muscleMap';
 import { AiKcalEstimate, estimateDayKcal, getSavedKcalEstimate } from '../services/aiSportService';
@@ -368,6 +368,7 @@ function WorkoutTab() {
   const theme = useSettingsStore((s) => s.theme);
   const c = colors[theme];
   const exercises = useExerciseStore((s) => s.exercises);
+  const exById = useExerciseById();
   const exLogs = useExerciseStore((s) => s.logs);
   const addLog = useExerciseStore((s) => s.addLog);
   const entries = useSportStore((s) => s.entries);
@@ -392,12 +393,8 @@ function WorkoutTab() {
     [entries]
   );
   const lastWeight = weightEntries[0]?.count ?? 90;
-  const weightAtDate = (date: string): number => {
-    const at = weightEntries.find((w) => w.date <= date);
-    if (at) return at.count;
-    const earliest = weightEntries[weightEntries.length - 1];
-    return earliest?.count ?? 90;
-  };
+  // Общий резолвер: сортировка один раз, поиск по многим датам дальше.
+  const weightAtDate = useMemo(() => bodyWeightResolver(entries, 90), [entries]);
 
   const parsedLines = useMemo(() => {
     const lines = text.split('\n');
@@ -451,7 +448,7 @@ function WorkoutTab() {
       map.set(l.exerciseId, arr);
     }
     return Array.from(map.entries()).map(([exId, logs]) => ({
-      exercise: exercises.find((e) => e.id === exId),
+      exercise: exById.get(exId),
       logs: logs.sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     })).filter((g) => g.exercise);
   }, [exLogs, exercises, today]);
@@ -460,7 +457,7 @@ function WorkoutTab() {
     const todayLogs = exLogs.filter((l) => l.date === today);
     let cal = 0;
     for (const l of todayLogs) {
-      const ex = exercises.find((e) => e.id === l.exerciseId);
+      const ex = exById.get(l.exerciseId);
       if (ex) cal += logKcal(ex, l, lastWeight);
     }
     return Math.round(cal);
@@ -503,7 +500,7 @@ function WorkoutTab() {
       const volume = gymVolume + dailyVolume;
       let exCal = 0;
       for (const l of dayLogs) {
-        const ex = exercises.find((e) => e.id === l.exerciseId);
+        const ex = exById.get(l.exerciseId);
         if (ex) exCal += logKcal(ex, l, dayWeight);
       }
       const cal = Math.round(exCal + calcCaloriesForEntries(dayDaily, dayWeight));
@@ -530,7 +527,7 @@ function WorkoutTab() {
     ? entries.filter((e) => e.date === editTarget.date && e.type === editTarget.type).sort((a, b) => a.time.localeCompare(b.time))
     : [];
   const editTitle = !editTarget ? '' : editTarget.kind === 'gym'
-    ? (exercises.find((e) => e.id === editTarget.exId)?.name || 'Упражнение')
+    ? (exById.get(editTarget.exId)?.name || 'Упражнение')
     : (getDailyAlias(editTarget.type)?.label || editTarget.type);
   const editDateLabel = editTarget ? (editTarget.date === today ? 'сегодня' : fmtD(editTarget.date)) : '';
 
@@ -766,7 +763,7 @@ function WorkoutTab() {
               </View>
               <View style={[styles.expandedDay, { backgroundColor: c.card, borderColor: c.border }]}>
                 {Array.from(gymByEx.entries()).map(([exId, logs]) => {
-                  const ex = exercises.find((e) => e.id === exId);
+                  const ex = exById.get(exId);
                   if (!ex) return null;
                   const countsLabel = logs.map((l) => {
                     const w = l.weight > 0 ? `${l.weight}кг` : '';
@@ -822,7 +819,7 @@ function WorkoutTab() {
             </View>
             <ScrollView style={{ maxHeight: 360 }}>
               {editTarget?.kind === 'gym' && editLogs.map((log) => {
-                const ex = exercises.find((e) => e.id === log.exerciseId);
+                const ex = exById.get(log.exerciseId);
                 const isBw = ex?.weightType === 0;
                 const editing = inlineEditLog?.id === log.id;
                 if (editing && inlineEditLog) {
@@ -943,6 +940,7 @@ function StatsTab() {
   const removeEntry = useSportStore((s) => s.removeEntry);
   const exLogs = useExerciseStore((s) => s.logs);
   const exercises = useExerciseStore((s) => s.exercises);
+  const exById = useExerciseById();
   const muscles = useExerciseStore((s) => s.muscles);
   const pointsUnit = useSettingsStore((s) => s.pointsUnit);
   const today = useTodayStr();
@@ -985,12 +983,13 @@ function StatsTab() {
   const todayBikeKm = useMemo(() => todayEntries.filter((e) => e.type === 'bike').reduce((s, e) => s + e.count, 0), [todayEntries]);
 
   // Calories from exercises (workout_logs)
+  const weightAt = useMemo(() => bodyWeightResolver(entries, lastWeight), [entries, lastWeight]);
   const exCalForDate = (date: string) => {
     const dayLogs = exLogs.filter((l) => l.date === date);
-    const dayWeight = getBodyWeightAt(entries, date, lastWeight);
+    const dayWeight = weightAt(date);
     let cal = 0;
     for (const l of dayLogs) {
-      const ex = exercises.find((e) => e.id === l.exerciseId);
+      const ex = exById.get(l.exerciseId);
       if (ex) cal += logKcal(ex, l, dayWeight);
     }
     return Math.round(cal);
@@ -1047,7 +1046,7 @@ function StatsTab() {
   const weekTopExercises = useMemo(
     () => [
       ...Array.from(weekPoints.byExercise.entries())
-        .map(([id, points]) => ({ name: exercises.find((e) => e.id === id)?.name ?? '—', points })),
+        .map(([id, points]) => ({ name: exById.get(id)?.name ?? '—', points })),
       // Counters sit next to gym exercises here — for "what earned me points"
       // it makes no difference which screen the reps were tapped on.
       ...Array.from(weekPoints.byCounter.entries())

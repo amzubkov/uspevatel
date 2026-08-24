@@ -3,7 +3,7 @@ import { View, Text, TextInput, TouchableOpacity, FlatList, Image, StyleSheet, A
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { toDateStr, shiftDateStr, calendarDayDiff, WEEKDAYS_SUN } from '../utils/date';
-import { useExerciseStore, Exercise, loadDayExercises } from '../store/exerciseStore';
+import { useExerciseStore, useExerciseById, Exercise, loadDayExercises } from '../store/exerciseStore';
 import { requestAiPlan, AiPlan } from '../services/aiPlannerService';
 import { getSetting, setSetting, getOllamaModel, DEFAULT_MODEL, SUGGESTED_MODELS } from '../services/ollamaClient';
 import { ActivityIndicator } from 'react-native';
@@ -36,6 +36,7 @@ export function WorkoutPlanScreen() {
   const insets = useSafeAreaInsets();
 
   const exercises = useExerciseStore((s) => s.exercises);
+  const exById = useExerciseById();
   const logs = useExerciseStore((s) => s.logs);
   const plan = useExerciseStore((s) => s.plan);
   const addPlanItem = useExerciseStore((s) => s.addPlanItem);
@@ -223,7 +224,7 @@ export function WorkoutPlanScreen() {
       logged.set(l.date, s);
     }
     const days: { date: string; names: string[] }[] = [];
-    const nameOf = (id: number) => exercises.find((e) => e.id === id)?.name || `#${id}`;
+    const nameOf = (id: number) => exById.get(id)?.name || `#${id}`;
     for (const [d, ids] of planned) days.push({ date: d, names: ids.map(nameOf) });
     for (const [d, ids] of logged) days.push({ date: d, names: Array.from(ids).map(nameOf) });
     return days.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 30);
@@ -364,7 +365,7 @@ export function WorkoutPlanScreen() {
   };
 
   const renderItem = ({ item, index }: { item: { id: number; exerciseId: number; sets?: number; reps?: number; weight?: number }; index: number }) => {
-    const ex = exercises.find((e) => e.id === item.exerciseId);
+    const ex = exById.get(item.exerciseId);
     if (!ex) return null;
     const done = dayLogsByEx.get(ex.id);
     const last = lastDoneByEx.get(ex.id);
@@ -732,7 +733,7 @@ export function WorkoutPlanScreen() {
               <Text style={{ color: c.textSecondary, fontSize: 13, marginBottom: 4 }}>{aiPlan.summary}</Text>
             ) : null}
             {aiPlan?.items.map((item, idx) => {
-              const ex = exercises.find((e) => e.id === item.exerciseId);
+              const ex = exById.get(item.exerciseId);
               return (
                 <View key={idx} style={[styles.dayRow, { backgroundColor: c.card, borderColor: c.border }]}>
                   <View style={{ flex: 1 }}>

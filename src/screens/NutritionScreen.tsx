@@ -33,7 +33,11 @@ import { ProgressRing } from '../components/ProgressRing';
 import {
   calculateEntryNutrition,
   estimateKcalFromMacros,
+  formatMacro,
   FoodSuggestion,
+  inferMeal,
+  numberInput,
+  parseNonNegative,
   suggestFoodsForDay,
   sumNutrition,
 } from '../utils/nutrition';
@@ -67,14 +71,6 @@ function currentTime(): string {
   return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
 }
 
-function inferMeal(time: string): MealType {
-  const hour = Number(time.slice(0, 2));
-  if (hour < 11) return 'breakfast';
-  if (hour < 16) return 'lunch';
-  if (hour < 21) return 'dinner';
-  return 'snack';
-}
-
 function emptyForm(date: string): FormState {
   const time = currentTime();
   return {
@@ -89,20 +85,6 @@ function emptyForm(date: string): FormState {
     carbsPer100: '',
     notes: '',
   };
-}
-
-function numberInput(value: number): string {
-  return Number.isInteger(value) ? String(value) : String(value).replace('.', ',');
-}
-
-function parseNonNegative(raw: string): number | null {
-  if (!raw.trim()) return 0;
-  const value = Number(raw.trim().replace(',', '.'));
-  return Number.isFinite(value) && value >= 0 ? value : null;
-}
-
-function formatMacro(value: number): string {
-  return value < 10 ? value.toFixed(1) : String(Math.round(value));
 }
 
 function formatDate(date: string): string {

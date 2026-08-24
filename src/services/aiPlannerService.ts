@@ -2,7 +2,7 @@
 // Collects training history + catalog, asks the model for a day plan with rationale.
 
 import { getDb } from '../db/database';
-import { useExerciseStore } from '../store/exerciseStore';
+import { useExerciseStore, exerciseMapOf } from '../store/exerciseStore';
 import { useSportStore } from '../store/sportStore';
 import { useDailyLogStore } from '../store/dailyLogStore';
 import { ollamaChatJson, getSetting, setSetting } from './ollamaClient';
@@ -50,6 +50,7 @@ const PLAN_SCHEMA = {
 
 async function buildContext(targetDate: string, minutes: number): Promise<string> {
   const { exercises, logs, plan } = useExerciseStore.getState();
+  const exById = exerciseMapOf(exercises);
   const { entries } = useSportStore.getState();
   const dailyState = useDailyLogStore.getState();
   if (!dailyState.loaded) await dailyState.load();
@@ -69,7 +70,7 @@ async function buildContext(targetDate: string, minutes: number): Promise<string
       byEx.set(l.exerciseId, arr);
     }
     const lines = Array.from(byEx.entries()).map(([id, sets]) => {
-      const ex = exercises.find((e) => e.id === id);
+      const ex = exById.get(id);
       return `  - ${ex?.name || id} [${ex?.tag || '?'}]: ${sets.join(', ')}`;
     });
     return `${d}:\n${lines.join('\n')}`;
@@ -148,7 +149,7 @@ async function buildContext(targetDate: string, minutes: number): Promise<string
     .filter((p) => p.date > targetDate)
     .slice(0, 20)
     .map((p) => {
-      const ex = exercises.find((e) => e.id === p.exerciseId);
+      const ex = exById.get(p.exerciseId);
       return `${p.date}: ${ex?.name || p.exerciseId} [${ex?.tag || '?'}]`;
     })
     .join('\n') || 'нет';

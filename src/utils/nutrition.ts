@@ -384,3 +384,42 @@ export function suggestFoodsForDay<T extends SuggestibleFood>(
       return contribution(b) - contribution(a) || a.food.name.localeCompare(b.food.name, 'ru');
     });
 }
+
+// ── Форматирование и разбор полей дневника ────────────────────────────────
+// Жили внутри NutritionScreen — чистые функции, которым нечего делать в
+// полуторатысячном экране, и которые незаметно повторялись в MenuPlan.
+
+export type MealSlot = 'breakfast' | 'lunch' | 'dinner' | 'snack';
+
+/** Приём пищи по времени записи: до 11 завтрак, до 16 обед, до 21 ужин. */
+export function inferMeal(time: string): MealSlot {
+  const raw = time.slice(0, 2);
+  const hour = Number(raw);
+  // Пустую строку Number() превращает в 0, то есть в «завтрак» — поэтому
+  // проверяем наличие цифр, а не только Number.isFinite.
+  if (!/^\d{1,2}$/.test(raw) || hour > 23) return 'snack';
+  if (hour < 11) return 'breakfast';
+  if (hour < 16) return 'lunch';
+  if (hour < 21) return 'dinner';
+  return 'snack';
+}
+
+/** Число в поле ввода: целые без хвоста, дробные с запятой (русская раскладка). */
+export function numberInput(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(value).replace('.', ',');
+}
+
+/**
+ * Разбор неотрицательного числа из поля. Пустая строка — это 0 (поле просто не
+ * заполнили), а мусор — null, чтобы вызывающий отличил «ноль» от «ошибка».
+ */
+export function parseNonNegative(raw: string): number | null {
+  if (!raw.trim()) return 0;
+  const value = Number(raw.trim().replace(',', '.'));
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** Граммы макроса: мелкие с десятой долей, крупные округлённые. */
+export function formatMacro(value: number): string {
+  return value < 10 ? value.toFixed(1) : String(Math.round(value));
+}

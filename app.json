@@ -3,7 +3,7 @@
     "name": "uspevatel-app",
     "slug": "uspevatel-app",
     "scheme": "uspevatel",
-    "version": "8.44",
+    "version": "8.45",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -23,7 +23,7 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "versionCode": 65,
+      "versionCode": 66,
       "predictiveBackGestureEnabled": false,
       "permissions": [
         "CAMERA",

@@ -6,7 +6,7 @@ import {
 import { colors } from '../../utils/theme';
 import { todayStr } from '../../utils/date';
 import { DatePickerField } from '../../components/DatePickerField';
-import { useMoneyStore } from '../../store/moneyStore';
+import { useMoneyStore, useAccountById } from '../../store/moneyStore';
 import {
   useRecurringPaymentStore, RecurringPayment, Recurrence,
 } from '../../store/recurringPaymentStore';
@@ -74,6 +74,7 @@ function emptyForm(): FormState {
 export function UpcomingPayments({ theme }: { theme: 'light' | 'dark' }) {
   const c = colors[theme];
   const accounts = useMoneyStore((s) => s.accounts);
+  const accById = useAccountById();
   const payments = useRecurringPaymentStore((s) => s.payments);
   const addPayment = useRecurringPaymentStore((s) => s.addPayment);
   const updatePayment = useRecurringPaymentStore((s) => s.updatePayment);
@@ -143,7 +144,7 @@ export function UpcomingPayments({ theme }: { theme: 'light' | 'dark' }) {
   };
 
   const onPaid = (p: RecurringPayment) => {
-    const acc = accounts.find((a) => a.id === p.accountId);
+    const acc = p.accountId ? accById.get(p.accountId) : undefined;
     if (acc) {
       Alert.alert('Оплачено', `Создать расход ${p.amount} ${CUR_SYMBOL[p.currency] || p.currency} по счёту «${acc.name}»?`, [
         { text: 'Без транзакции', onPress: () => markPaid(p.id, false) },
@@ -193,7 +194,7 @@ export function UpcomingPayments({ theme }: { theme: 'light' | 'dark' }) {
         ) : (
           active.map((p) => {
             const due = dueLabel(p.dueDate);
-            const acc = accounts.find((a) => a.id === p.accountId);
+            const acc = p.accountId ? accById.get(p.accountId) : undefined;
             return (
               <TouchableOpacity
                 key={p.id}
