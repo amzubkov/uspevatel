@@ -294,10 +294,10 @@ async function importInboxItem(si: SelectableItem, token: string): Promise<Parse
         [entityId, item.name, order?.value ?? 1, now],
       );
     } else if (item.type === 'tx') {
-      const account = await tx.getFirstAsync<{ id: string }>(
-        'SELECT id FROM accounts WHERE lower(name) = lower(?) LIMIT 1',
-        [item.account],
-      );
+      // SQLite lower() is ASCII-only; account names commonly use Cyrillic.
+      const accounts = await tx.getAllAsync<{ id: string; name: string }>('SELECT id, name FROM accounts');
+      const accountName = item.account.toLowerCase();
+      const account = accounts.find((candidate) => candidate.name.toLowerCase() === accountName);
       if (!account) throw new Error(`Счёт «${item.account}» не найден`);
       const date = item.date || toDateStr(new Date(item.msgDate * 1000));
       const time = item.time || '00:00:00';

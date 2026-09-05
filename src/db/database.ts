@@ -540,31 +540,15 @@ async function seedMuscleVocabulary(db: SQLite.SQLiteDatabase): Promise<void> {
 // already has any marking is skipped entirely — the user may have fixed it by
 // hand, and exercise ids are never touched, so logs and plans stay intact.
 async function syncExerciseMuscles(db: SQLite.SQLiteDatabase): Promise<void> {
-  // Обычный запуск ничего не меняет: упражнения те же, разметка та же. Дешёвая
-  // подпись из трёх счётчиков ловит всё, что может потребовать пересинка —
-  // новое упражнение, снятая разметка, обновление приложения с новой картой.
-  // Одна выборка вместо полной загрузки каталога на каждом старте.
-  const sig = await db.getFirstAsync<{ ex: number; marked: number }>(
-    `SELECT (SELECT COUNT(*) FROM exercises) ex,
-            (SELECT COUNT(DISTINCT exercise_id) FROM exercise_muscles) marked`,
+  // Query only unmarked exercises. Counts cannot detect renamed/replaced rows
+  // or changes to the name-keyed map; existing manual markings stay untouched.
+  const rows = await db.getAllAsync<{ id: number; name: string }>(
+    `SELECT id, name FROM exercises
+     WHERE NOT EXISTS (SELECT 1 FROM exercise_muscles WHERE exercise_id = exercises.id)`,
   );
-  const signature = `${sig?.ex ?? 0}:${sig?.marked ?? 0}:${Object.keys(EXERCISE_MUSCLES).length}`;
-  const seen = await db.getFirstAsync<{ value: string }>(
-    "SELECT value FROM settings WHERE key = 'muscleSyncSignature'",
-  );
-  if (seen?.value === signature) return;
-
-  const rows = await db.getAllAsync<{ id: number; name: string }>('SELECT id, name FROM exercises');
-  // One query for the whole marked set — a per-exercise COUNT would mean a
-  // hundred round-trips.
-  const markedRows = await db.getAllAsync<{ exercise_id: number }>(
-    'SELECT DISTINCT exercise_id FROM exercise_muscles',
-  );
-  const marked = new Set(markedRows.map((r) => r.exercise_id));
   for (const row of rows) {
     const mapping = EXERCISE_MUSCLES[row.name] || EXERCISE_MUSCLES[row.name.trim()];
     if (!mapping) continue;
-    if (marked.has(row.id)) continue;
     await db.runAsync(
       'INSERT OR IGNORE INTO exercise_muscles (exercise_id, muscle_code, role, points) VALUES (?, ?, ?, ?)',
       [row.id, mapping.primary, 'primary', mapping.points?.[mapping.primary] ?? DEFAULT_PRIMARY_POINTS],
@@ -577,17 +561,6 @@ async function syncExerciseMuscles(db: SQLite.SQLiteDatabase): Promise<void> {
       );
     }
   }
-
-  // Подпись пишем ПОСЛЕ вставок и пересчитываем заново: после разметки счётчик
-  // marked вырос, и сохранённая до вставок подпись не совпала бы никогда.
-  const after = await db.getFirstAsync<{ ex: number; marked: number }>(
-    `SELECT (SELECT COUNT(*) FROM exercises) ex,
-            (SELECT COUNT(DISTINCT exercise_id) FROM exercise_muscles) marked`,
-  );
-  await db.runAsync(
-    "INSERT OR REPLACE INTO settings (key, value) VALUES ('muscleSyncSignature', ?)",
-    [`${after?.ex ?? 0}:${after?.marked ?? 0}:${Object.keys(EXERCISE_MUSCLES).length}`],
-  );
 }
 
 const REQUIRED_LATEST_COLUMNS: Record<string, readonly string[]> = {

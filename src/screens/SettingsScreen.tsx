@@ -45,9 +45,9 @@ import {
   parseBackupManifest,
   safDisplayName,
 } from "../utils/backupManifest";
+import { reconcileFlightReminder, Flight } from "../store/flightStore";
 import { reloadDatabaseStores } from "../utils/reloadStores";
 import {
-  scheduleFlightReminder,
   schedulePaymentReminders,
   scheduleTaskReminder,
 } from "../utils/notifications";
@@ -142,6 +142,8 @@ async function deleteAllPersistedData(): Promise<string[]> {
   });
   await attempt('Telegram token', () => SecureStore.deleteItemAsync('secret_tgBotToken'));
   await attempt('AI token', () => SecureStore.deleteItemAsync('secret_ollamaApiKey'));
+  await attempt('FatSecret Client ID', () => SecureStore.deleteItemAsync('secret_fatSecretClientId'));
+  await attempt('FatSecret Client Secret', () => SecureStore.deleteItemAsync('secret_fatSecretClientSecret'));
 
   // Clear the in-memory sync path as well as its persisted value.
   await setSyncFolder(null);
@@ -182,15 +184,19 @@ async function reconcileRestoredNotifications(): Promise<string[]> {
 
   const flights = await db.getAllAsync<{
     id: string; title: string; flight_number: string | null; depart_date: string; depart_time: string | null;
+    kind: Flight['kind']; status: Flight['status']; reminder_at: string | null;
   }>(
-    `SELECT id, title, flight_number, depart_date, depart_time FROM flights
-      WHERE kind = 'flight' AND status IN ('planned','reserved','booked')
-        AND depart_time IS NOT NULL AND depart_time <> ''`,
+    'SELECT id, title, flight_number, depart_date, depart_time, kind, status, reminder_at FROM flights',
   );
   for (const flight of flights) {
-    const label = flight.flight_number ? `${flight.title} (${flight.flight_number})` : flight.title;
-    try { await scheduleFlightReminder(flight.id, label, flight.depart_date, flight.depart_time || undefined); }
-    catch (error) { warnings.push(`рейс ${flight.id}: ${String(error)}`); }
+    try {
+      await reconcileFlightReminder({
+        id: flight.id, title: flight.title, kind: flight.kind, status: flight.status,
+        flightNumber: flight.flight_number || undefined,
+        departDate: flight.depart_date, departTime: flight.depart_time || undefined,
+        reminderAt: flight.reminder_at || undefined,
+      });
+    } catch (error) { warnings.push(`поездка ${flight.id}: ${String(error)}`); }
   }
 
   const payments = await db.getAllAsync<{
@@ -1079,6 +1085,9 @@ export function SettingsScreen() {
                   const warnings = await deleteAllPersistedData();
                   setTgToken('');
                   setOllamaKeyState('');
+                  setFsClientId('');
+                  setFsClientSecret('');
+                  setFsStatus(null);
                   setSyncFolderInput('');
                   Alert.alert(
                     "Готово",
